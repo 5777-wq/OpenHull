@@ -6,6 +6,34 @@ is semantic (MAJOR.MINOR.PATCH).
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-10-12
+
+### Added
+
+- **IGES export of the offsets skin (`openhull.iges`)** — the
+  lines-plan quick win's increment 2: `save_skin_iges()` writes the
+  fitted surface as one spec-complete IGES entity 128 (Rational
+  B-Spline Surface) in SHIP COORDINATES (X from AP, Y = moulded half
+  breadth, Z above keel; metres), so Rhino / FreeCAD / MAXSURF can
+  open the hull directly.  The header layout was pinned against the
+  OFFICIAL NMRI JBC IGES file and the IGES defining relations
+  (N = K - M + 1, A = N + 2M); the reader accepts spec-complete and
+  Rhino-style short headers (the JBC file omits the last flag and
+  writes N1/N2 = 0 for the reader to derive).  geomdl 5.x ships no
+  IGES exchange — the writer and reader here are hand-rolled on the
+  public standard, ~270 lines.
+- 6 new tests (`tests/test_iges.py`): round-trip (the rebuilt surface
+  reproduces the offsets table to 1.7e-13 m), axis assignment and
+  unit weights, fixed-column structure (80-column lines, S/G/D/P/T
+  order, terminate counts), and — when the archived file is present —
+  the OFFICIAL JBC file: all 45 entity-128 surfaces rebuild, the
+  first surface's hand-decoded header values pinned exactly.
+- Known declared limitation: the JBC file's control-net bounding box
+  (≈1.1 × 0.6 × 7.7 m against the published 280 m ship) does not
+  match the full-scale ship — scale/axis semantics of that
+  particular export are NOT anchored here; the CAD-side visual
+  acceptance is the owner's check, deferred to the 93 m sea trial.
+
 ## [1.10.0] - 2026-10-05
 
 ### Added

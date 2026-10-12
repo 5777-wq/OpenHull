@@ -900,6 +900,16 @@ These are features of the current stage, not hidden weaknesses:
 | Drawing integration | dense tables feed `draw_lines_plan`/`save_lines_plan_dxf` unchanged via `raw_offsets_for_drawing` (fractions key); waterline labels thinned to <=9 and fanned at the bow ends — visual-judge verified (labels separated, no stacking) | drawing-chain test + visual check of examples/lines_plan_series60_dense.png |
 | Regression | full suite 505 passed (496 + 9 new), ruff clean | `pytest`; `uvx ruff check src tests` |
 
+## v1.11.0 — IGES export (lines-plan increment 2)
+
+| Item | Disposition | Check |
+|---|---|---|
+| Header layout pin | entity 128 layout verified against the OFFICIAL NMRI JBC IGES file (Rhino 2014 export) + the IGES defining relations N=K-M+1, A=N+2M (both hold on the JBC knot/control counts); reader accepts Rhino's short header (last flag omitted, N1/N2=0 derived) | hand-decode + tests |
+| Round-trip | write→read→rebuild reproduces the offsets table through the SAME skin: max deviation 1.7e-13 m over all knot points (metre-scale geometry; float-text floor) | `tests/test_iges.py` round-trip |
+| Structure | every line exactly 80 columns; sections S/G/D/P/T in order; terminate counts match | structure test |
+| Official JBC anchor | all 45 entity-128 surfaces of jbc.igs rebuild through geomdl NURBS (the first surface's degrees/ctrl shape/knot lengths hand-pinned exactly); declared limitation: that export's control-net bounding box does not match the full-scale ship — scale/axis semantics NOT anchored, owner CAD check deferred to the 93 m sea trial | JBC tests (skip when archive absent) |
+| Regression | full suite 511 passed (505 + 6 new), ruff clean | `pytest`; `uvx ruff check src tests` |
+
 ## v1.9.0 — selectable resistance method
 
 | Item | Disposition | Check |
@@ -917,7 +927,7 @@ These are features of the current stage, not hidden weaknesses:
 ## Reproducing
 
 ```bash
-uv run pytest                        # 505 tests (optional-extra tests skip when the extra is absent)
+uv run pytest                        # 511 tests (optional-extra tests skip when the extra is absent)
 uv run openhull run examples/taskbook_bulk_carrier.yaml --csv > table.csv
 ```
 
