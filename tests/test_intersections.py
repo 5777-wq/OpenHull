@@ -37,24 +37,27 @@ GOLDEN = Path(__file__).resolve().parent / "data" / \
     "legacy_lines_plan_a9_golden.dxf"
 
 #: ezdxf writes fresh FINGERPRINTGUID/VERSIONGUID, a creation
-#: timestamp and a random HANDSEED into every document's HEADER; the
-#: a9 comparison therefore normalises those AND compares only the
-#: ENTITIES section - the drawing's actual payload.  (The pre-change
-#: code randomises them too: verified 2026-11-27, the HEAD build's
-#: own two saves differ in exactly the same fields.)
+#: timestamp and a random HANDSEED into every document's HEADER, and
+#: uses platform line endings (\r\n on Windows, \n on POSIX); the a9
+#: comparison therefore normalises line endings and those varying
+#: fields AND compares only the ENTITIES section - the drawing's
+#: actual payload.  (The pre-change code randomises them too:
+#: verified 2026-11-27, the HEAD build's own two saves differ in
+#: exactly the same fields.)
 _GUID = re.compile(rb"\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-"
                    rb"[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}")
 _TS = re.compile(rb"@ [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.+]+")
 
 
 def _normalise(data: bytes) -> bytes:
+    data = data.replace(b"\r\n", b"\n")
     return _TS.sub(b"@ TIME", _GUID.sub(b"{GUID}", data))
 
 
 def _entities_section(data: bytes) -> bytes:
-    marker = b"\r\n  2\r\nENTITIES\r\n"
+    marker = b"\n  2\nENTITIES\n"
     start = data.index(marker) + len(marker)
-    end = data.index(b"\r\n  0\r\nENDSEC\r\n", start)
+    end = data.index(b"\n  0\nENDSEC\n", start)
     return data[start:end]
 
 
@@ -314,7 +317,7 @@ def test_a9_legacy_dxf_bytes_unchanged(raw_grid, tmp_path):
     path = save_lines_plan_dxf(raw_grid, str(tmp_path / "legacy.dxf"),
                                title="Lines plan")
     got = _entities_section(_normalise(Path(path).read_bytes()))
-    want = GOLDEN.read_bytes()  # already the normalised ENTITIES section
+    want = _normalise(GOLDEN.read_bytes())  # stored pre-extracted
     assert got == want
 
 
