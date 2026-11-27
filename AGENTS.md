@@ -705,6 +705,44 @@ core dependency — plan task "lines-plan quick win", owner-approved
   AP/FP — refuse, per section 6); curvature verdicts are sampled
   diagnostics, acceptance stays with the table layer.
 
+**Plane–surface intersection curves (lines-plan curves; proposal A of
+the DELFTship-reference upgrade, work owner-ordered 2026-11-27)**
+- Scope discipline: the engine operates on the ALREADY-WHITELISTED
+  geomdl skin (entry 2026-10-05 above) and produces CURVE DATA only
+  (station/waterline/buttock/diagonal polylines + layered DXF); it
+  replaces no naval formula and feeds no hydrostatic chain.
+- Edge interpolation on a sign change: for the two endpoints of one
+  mesh edge with signed plane distances f0, f1 of opposite sign, the
+  crossing is p = p0 + t·(p1 − p0), t = f0/(f0 − f1) — ELEMENTARY
+  linear interpolation (definitional, no coefficients).  Cited for
+  lineage only: the marching-cubes edge rules, Lorensen W.E. & Cline
+  H.E. (1987), "Marching Cubes: A High Resolution 3D Surface
+  Construction Algorithm", SIGGRAPH '87.
+- Projection of an interpolated crossing back onto the cutting plane
+  (2–3 secant steps to |f| ≤ 1e-9 m): elementary root finding,
+  in-package precedent `_invert_monotone` (surface.py bisection).
+- Segment stitching by shared mesh edge: exact keying on the mesh
+  EDGE (elementary graph traversal) — no distance tolerance needed
+  (v18 keys on point proximity and therefore needs 1e-4; edge
+  identity makes stitching exact).
+- Diagonal plane CONVENTION (a geometric definition, not an empirical
+  coefficient; dual third-party evidence, clean-room — behaviour
+  only, zero code/data copied): plane normal n = (0, cos a, sin a)
+  with the angle a measured from the centreline plane (y = 0),
+  clamped 1–179 deg, default 45 deg; the user-facing "distance" is
+  the height of the plane's centreline crossing (z where y = 0), so
+  b = cos a, c = sin a, d = −c·distance.  Evidence: (i) FreeSHIP-Plus
+  (GPL, comparison-run discipline) Units/FreeEdit.inc :10552 — the
+  45-deg case b = c = 1/√2, d = −c·Distance, distance read back as
+  −d/c (Units/FreeIntersection.inc :56-66); (ii) DELFTship Free v18
+  binary, reverse-engineering record 2026-11-27 (set/get angle
+  @10005e560/@10005e500, default 45 @1000a5740; addresses recorded in
+  the internal proposal, nothing extracted into the repo).  Textbook
+  gap declared: the lines-plan diagonal is not covered by the
+  knowledge-base textbooks (grep 2026-11-27; knowledge-base INDEX gap
+  list updated) — it enters as a convention with dual implementation
+  evidence and stays flagged until a textbook source is secured.
+
 
 **Adding a formula:** propose the source, owner approves, this section is
 amended first, implementation second. A formula without a whitelisted

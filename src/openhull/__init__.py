@@ -87,6 +87,17 @@ from .surface import (
     fit_offsets_surface,
     raw_offsets_for_drawing,
 )
+from .intersections import (
+    INTERSECTION_ALGORITHMS,
+    CutCurve,
+    CutPlane,
+    SkinMesh,
+    curves_for_drawing,
+    cut_all,
+    cut_plane,
+    plane_set,
+    skin_mesh,
+)
 from .spec import (
     BAND_REL_TOL,
     SEAWATER_DENSITY,
@@ -159,6 +170,15 @@ __all__ = [
     "dense_offsets_table",
     "fit_offsets_surface",
     "raw_offsets_for_drawing",
+    "INTERSECTION_ALGORITHMS",
+    "CutCurve",
+    "CutPlane",
+    "SkinMesh",
+    "curves_for_drawing",
+    "cut_all",
+    "cut_plane",
+    "plane_set",
+    "skin_mesh",
     "AYRE_V_SQRT_L_MAX",
     "AYRE_V_SQRT_L_MIN",
     "HOLTROP_MAX_FROUDE",

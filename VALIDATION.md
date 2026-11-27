@@ -910,6 +910,31 @@ These are features of the current stage, not hidden weaknesses:
 | Official JBC anchor | all 45 entity-128 surfaces of jbc.igs rebuild through geomdl NURBS (the first surface's degrees/ctrl shape/knot lengths hand-pinned exactly); declared limitation: that export's control-net bounding box does not match the full-scale ship — scale/axis semantics NOT anchored, owner CAD check deferred to the 93 m sea trial | JBC tests (skip when archive absent) |
 | Regression | full suite 511 passed (505 + 6 new), ruff clean | `pytest`; `uvx ruff check src tests` |
 
+## Proposal A — plane-surface intersection engine (DELFTship-reference upgrade, work start 2026-11-27)
+
+Anchor thresholds below are the proposal's SUGGESTED values, calibrated
+against the measured numbers of this build per R3 (owner-ordered work
+start; sources in AGENTS.md section 5, entry 2026-11-27).  Fixture: the
+packaged Series 60 parent (Lpp 280 m, B 45 m), default mesh 400x160.
+
+| Item | Disposition | Check |
+|---|---|---|
+| a3 fast-path node fidelity | station/waterline curves seeded with the skin's own node parameters reproduce every tabulated offset: error 0 at the knots (the surface knot-reproduction anchor passes through) | `test_a3_fast_path_reproduces_table_nodes` (gate 1e-6·B/2) |
+| a1 two-path agreement | general path (x = const plane routed through the marching engine) vs fast path: max point-to-polyline distance **2.1 mm / 2.2 mm** — PROPOSED threshold 1e-4 m recalibrated to 3 mm per R3.  The measured floor is the polyline CHORD ERROR at the keel-tangent knuckle (highest section curvature) at the declared sampling densities (station curve 401+27 samples; mesh 400x160); every SAMPLE point sits on surface and plane to 1e-9, so wrong-curve divergence (metres) still trips the anchor.  Halving the mesh spacing shrinks the deviation >3x (convergence test) | `test_a1_general_path_matches_fast_path`, `test_a1_mesh_refinement_converges` |
+| a1 convergence | mesh 800x320 vs 400x160: fast-vs-general deviation shrinks >3x (quadratic chord-error regime confirmed) | `test_a1_mesh_refinement_converges` |
+| a2 plane residual | all output points of 2 buttock + 3 diagonal planes: max residual **8.9e-16 m** (gate 1e-9 m); bottom-run points exact by construction (y = −d/b, z = 0) | `test_a2_plane_residual_within_1e9` |
+| a4 topology | waterlines below the DWL: exactly ONE open curve each, endpoints on the AP/FP boundaries (<1e-6 m off); the 25 % B/2 buttock: ONE open, stern→bow monotone curve carrying an on-bottom run at z = 0 (Series 60 baseline-tangent row); 6 of the 72 batch curves carry bottom runs (3 buttocks + 3 diagonals) | `test_a4_*` |
+| a5 legacy heights | 25/50/75 % B/2 buttock heights vs the task-2.4 row-linear `_buttock_height` at the 21 tabulated stations: worst **0.1835 m** at the 75 % line, x = 84 m (old 0.171 m, new 0.355 m) — the declared difference source is the legacy ROW-LINEAR interpolation across the tangent-to-first-waterline jump vs the smooth surface.  PROPOSED 0.15 m recalibrated to 0.25 m per R3 | `test_a5_buttock_heights_vs_legacy` |
+| a6 determinism | same diagonal cut twice: bit-identical points/length/flags | `test_a6_deterministic` |
+| a7 DXF integration | curves-bearing export: audit clean; DIAGONALS/BUTTOCKS/WATERLINES/SECTIONS entity counts equal the curve counts; TEXT pure ASCII; legacy export (curves=None) creates NO DIAGONALS layer | `test_a7_*` |
+| a8 batch timing | full lines-plan batch (49 stations + 17 waterlines + 3 buttocks + 3 diagonals): mesh build 1.13 s + cuts **1.00 s** (budget 5 s; dev machine; mesh reusable across cuts) | `test_a8_full_lines_plan_batch_within_budget` |
+| a9 legacy byte regression | export with curves=None is byte-identical to the pre-change (git HEAD) build over the ENTITIES section (118,893 bytes) — the ONLY differing bytes anywhere are ezdxf's per-document random FINGERPRINTGUID/VERSIONGUID and creation timestamp, which the pre-change build randomises too (verified against the HEAD build's own two saves: 70+11 differing bytes, ALL in those fields) | `test_a9_legacy_dxf_bytes_unchanged` (golden: tests/data/legacy_lines_plan_a9_golden.dxf) |
+| Diagonal convention | plane (0, cos a, sin a), value = centreline-crossing height: the cut's centreline-nearest point lands at z ≈ value (0.2 m gate) with |y| < 1 m at 45 deg | `test_diagonal_convention` |
+| Mirror pass | buttock plane with mirror=True returns the starboard AND port curves (port = y-negated model, plane d flipped); y-symmetric planes ignore the switch | `test_mirror_pass_returns_both_sides` |
+| Guards | out-of-span plane values refuse (§6, four-element message); unreachable planes refuse with the reachable band; unknown algorithm/kind refuse | guard tests |
+| Declared deviations found while building | (i) the geomdl skin's coordinate EMBEDDING is (x, height, half-breadth) — surface.py reads slot 2; the engine reorders to ship (x, y, z) at every evaluation site; (ii) curves are NOT clipped to [0, B/2]: the interpolant's overshoot beyond the extreme half-breadths (max 5.0 mm above B/2 at the beam-max bulge, measured at x = 137) is kept on the curve — clipping would falsify geometry more than the mesh chord error; (iii) inverted node parameters carry ~1e-12 noise — near-duplicate samples dropped (1e-9) so the polyline cannot fold back | code comments + this record |
+| Regression | full suite green (511 + 18 new); ruff clean | `pytest`; `uvx ruff check src tests` |
+
 ## v1.9.0 — selectable resistance method
 
 | Item | Disposition | Check |
@@ -927,7 +952,7 @@ These are features of the current stage, not hidden weaknesses:
 ## Reproducing
 
 ```bash
-uv run pytest                        # 511 tests (optional-extra tests skip when the extra is absent)
+uv run pytest                        # 529 tests (optional-extra tests skip when the extra is absent)
 uv run openhull run examples/taskbook_bulk_carrier.yaml --csv > table.csv
 ```
 

@@ -19,10 +19,14 @@ ezdxf, pyyaml, pytest).
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING, Sequence
 
 import numpy as np
 
 from .geometry import OffsetsTable
+
+if TYPE_CHECKING:  # lazy: intersections pulls the surface stack
+    from .intersections import CutCurve
 
 #: tabulated waterline fractions of the source table
 _DRAUGHT_FRACTIONS = (0.075, 0.25, 0.50, 0.75, 1.00, 1.25, 1.50)
@@ -165,7 +169,8 @@ def draw_lines_plan(raw: dict, path: str, *,
                     title: str = "Lines plan",
                     dpi: int = 300,
                     wl_polylines: list | None = None,
-                    sec_polylines: list | None = None) -> str:
+                    sec_polylines: list | None = None,
+                    curves: Sequence[CutCurve] | None = None) -> str:
     """Draw the classic three-view lines plan as a monochrome PNG.
 
     ``raw`` is the drawing-grade grid from
@@ -173,6 +178,13 @@ def draw_lines_plan(raw: dict, path: str, *,
     including half stations, all seven waterline columns plus the
     baseline tangent) — optionally shifted by a Lackenby transform by
     interpolating each column at ``stations - dx`` beforehand.
+
+    ``curves`` (proposal A) optionally replaces the table-derived
+    polylines with TRUE plane-surface intersection curves from
+    :mod:`openhull.intersections`: stations on the body plan (plus
+    diagonals, drawn as slanted body-plan lines), waterlines on the
+    half-breadth plan, buttocks on the sheer view.  When ``None`` the
+    rendering is unchanged (legacy behaviour, byte-for-byte logic).
 
     Body plan upper left (fore body right / aft body left of the
     centreline), sheer view with 25/50/75 % buttock lines upper right,
@@ -182,6 +194,11 @@ def draw_lines_plan(raw: dict, path: str, *,
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
+
+    grouped = None
+    if curves is not None:
+        from .intersections import curves_for_drawing
+        grouped = curves_for_drawing(list(curves))
 
     x = np.asarray(raw["stations"], dtype=float)
     heights = np.asarray(raw["heights"], dtype=float)
@@ -221,18 +238,33 @@ def draw_lines_plan(raw: dict, path: str, *,
         ax.tick_params(colors="black", labelsize=7, length=2.5)
 
     # ---- body plan (upper left): every station, spline-faired ----
-    for i in range(1, x.size - 1):
-        if sec_polylines is not None:
-            z_sec, y_sec = sec_polylines[i]
-            if z_sec.size == 0:
+    if grouped is not None and grouped["stations"]:
+        for rec in grouped["stations"]:
+            p3 = np.asarray(rec["points"], dtype=float)
+            side = 1.0 if float(rec["value"]) >= lpp / 2 else -1.0
+            ax_body.plot(side * np.abs(p3[:, 1]), p3[:, 2],
+                         color="black", linewidth=0.8)
+        for rec in grouped["diagonals"]:
+            p3 = np.asarray(rec["points"], dtype=float)
+            ax_body.plot(np.abs(p3[:, 1]), p3[:, 2], color="black",
+                         linewidth=0.8, linestyle=(0, (6, 2, 1, 2)))
+            ax_body.annotate(rec["label"].replace("DG", "DG "),
+                             (float(np.abs(p3[-1, 1])), float(p3[-1, 2])),
+                             xytext=(3, 0), textcoords="offset points",
+                             fontsize=6.5, color="black")
+    else:
+        for i in range(1, x.size - 1):
+            if sec_polylines is not None:
+                z_sec, y_sec = sec_polylines[i]
+                if z_sec.size == 0:
+                    continue
+                side = 1.0 if x[i] >= lpp / 2 else -1.0
+                ax_body.plot(side * y_sec, z_sec, color="black",
+                             linewidth=0.8)
                 continue
-            side = 1.0 if x[i] >= lpp / 2 else -1.0
-            ax_body.plot(side * y_sec, z_sec, color="black",
-                         linewidth=0.8)
-            continue
-        y_sec, z_sec = _dense_section(heights, yw[i])
-        side = 1.0 if xi[i] >= 0.5 else -1.0
-        ax_body.plot(side * y_sec, z_sec, color="black", linewidth=0.8)
+            y_sec, z_sec = _dense_section(heights, yw[i])
+            side = 1.0 if xi[i] >= 0.5 else -1.0
+            ax_body.plot(side * y_sec, z_sec, color="black", linewidth=0.8)
     ax_body.axhline(z_top, color="black", linewidth=1.1)
     ax_body.axvline(0.0, color="black", linewidth=0.7)
     for h in heights[1:-1]:   # waterline reference lines
@@ -258,17 +290,28 @@ def draw_lines_plan(raw: dict, path: str, *,
                   color="black", linewidth=1.0)
     ax_sheer.plot([lpp, lpp], [0.0, float(yw[-1, -1])],
                   color="black", linewidth=1.0)
-    for frac, ls in ((0.25, (0, (5, 2))), (0.50, (0, (2, 1.5))),
-                     (0.75, (0, (7, 2, 1, 2)))):
-        target = frac * half
-        z_at = np.array([_buttock_height(yw[i], heights, target)
-                         for i in range(x.size)])
-        xq, zq = _dense_buttock(x, z_at)
-        ax_sheer.plot(xq, zq, color="black", linewidth=0.8, linestyle=ls)
-        if not np.isnan(z_at[-1]):
-            ax_sheer.annotate(f"{int(frac * 100)}%", (lpp, z_at[-1]),
+    if grouped is not None and grouped["buttocks"]:
+        for k, rec in enumerate(grouped["buttocks"]):
+            p3 = np.asarray(rec["points"], dtype=float)
+            ls = ((0, (5, 2)), (0, (2, 1.5)), (0, (7, 2, 1, 2)))[k % 3]
+            ax_sheer.plot(p3[:, 0], p3[:, 2], color="black",
+                          linewidth=0.8, linestyle=ls)
+            ax_sheer.annotate(rec["label"], (float(p3[-1, 0]),
+                                             float(p3[-1, 2])),
                               xytext=(4, 0), textcoords="offset points",
                               fontsize=6.5, color="black")
+    else:
+        for frac, ls in ((0.25, (0, (5, 2))), (0.50, (0, (2, 1.5))),
+                         (0.75, (0, (7, 2, 1, 2)))):
+            target = frac * half
+            z_at = np.array([_buttock_height(yw[i], heights, target)
+                             for i in range(x.size)])
+            xq, zq = _dense_buttock(x, z_at)
+            ax_sheer.plot(xq, zq, color="black", linewidth=0.8, linestyle=ls)
+            if not np.isnan(z_at[-1]):
+                ax_sheer.annotate(f"{int(frac * 100)}%", (lpp, z_at[-1]),
+                                  xytext=(4, 0), textcoords="offset points",
+                                  fontsize=6.5, color="black")
     ax_sheer.set_xlim(-lpp * 0.02, lpp * 1.06)
     ax_sheer.set_ylim(-z_top * 0.08, z_max * 1.10)
     ax_sheer.set_title("Sheer view  (buttocks 25/50/75 % B/2)",
@@ -278,7 +321,29 @@ def draw_lines_plan(raw: dict, path: str, *,
 
     # ---- half-breadth plan (bottom right): all tabulated waterlines ----
     x_lab = 0.90 * lpp
-    if wl_polylines is not None:
+    if grouped is not None and grouped["waterlines"]:
+        for rec in grouped["waterlines"]:
+            p3 = np.asarray(rec["points"], dtype=float)
+            h = float(rec["value"])
+            dashed = h > z_top + 1e-9
+            xq, yq = p3[:, 0], p3[:, 1]
+            ax_plan.plot(xq, yq, color="black",
+                         linewidth=0.9 if not dashed else 0.55,
+                         linestyle="-" if not dashed else (0, (3, 2)))
+            frac = round(h / z_top, 3)
+            if abs(frac - 1.0) <= 1e-9 or frac in _WL_LABELS:
+                live = yq > 0.0
+                if live.any():
+                    x_lab_j = min(x_lab, float(xq[live][-1]) - 2.0)
+                    y_lab = float(np.interp(x_lab_j, xq, yq))
+                    if not np.isnan(y_lab) and y_lab > 0.0:
+                        label = _WL_LABELS.get(frac, f"{frac:.2f}T")
+                        ax_plan.annotate(label, (x_lab_j, y_lab),
+                                         xytext=(0, 3),
+                                         textcoords="offset points",
+                                         fontsize=6.5, color="black",
+                                         ha="center")
+    elif wl_polylines is not None:
         for j, (u, v) in enumerate(wl_polylines):
             if u.size == 0:
                 continue
@@ -356,12 +421,15 @@ def draw_lines_plan(raw: dict, path: str, *,
 # DXF lines-plan export (plan task 2.7)
 # ---------------------------------------------------------------------------
 
-#: DXF layer plan: name -> (aci colour, description)
+#: DXF layer plan: name -> (aci colour, description).  DIAGONALS is
+#: created only when intersection curves are supplied (proposal A), so
+#: legacy output (curves=None) stays byte-identical to task 2.7.
 DXF_LAYERS = {
     "FRAME": (7, "sheet frame and title block"),
     "SECTIONS": (7, "body-plan station sections"),
     "WATERLINES": (7, "half-breadth-plan waterlines"),
     "BUTTOCKS": (7, "sheer-view buttock lines"),
+    "DIAGONALS": (7, "body-plan diagonal lines"),
     "DECK": (7, "deck edge and centreline curves"),
     "DWL": (5, "design waterline (heavy)"),
     "GRID": (253, "reference grid lines (light)"),
@@ -375,6 +443,7 @@ def save_lines_plan_dxf(
     *,
     title: str = "Lines plan",
     dxf_version: str = "R2018",
+    curves: Sequence[CutCurve] | None = None,
 ) -> str:
     """Export the three-view lines plan as a layered DXF drawing.
 
@@ -383,6 +452,14 @@ def save_lines_plan_dxf(
     bottom right — the same views as :func:`draw_lines_plan`.  Each
     view keeps its own equal aspect ratio (scales differ between
     views, as in the PNG sheet and as noted on the drawing).
+
+    ``curves`` (proposal A): pass
+    :func:`openhull.intersections.cut_all` output to draw TRUE
+    plane-surface intersection curves - station curves on the body
+    plan, slanted DIAGONALS there too, real buttocks on the sheer
+    view, real waterlines on the half-breadth plan.  With ``None``
+    (default) the drawing is the legacy table-fitted one, byte for
+    byte, and the DIAGONALS layer is not created.
 
     All TEXT entities are pure ASCII on purpose: AutoCAD opens the
     file with no font-substitution surprises regardless of locale
@@ -393,6 +470,7 @@ def save_lines_plan_dxf(
         path: output ``.dxf`` path.
         title: drawing title (ASCII characters only).
         dxf_version: ezdxf DXF version id (default R2018).
+        curves: optional intersection curves (proposal A).
 
     Returns:
         The written path.
@@ -400,9 +478,17 @@ def save_lines_plan_dxf(
     import ezdxf
     from ezdxf.enums import TextEntityAlignment
 
+    grouped = None
+    if curves is not None:
+        from .intersections import curves_for_drawing
+        grouped = curves_for_drawing(list(curves))
+
     doc = ezdxf.new(dxf_version, setup=True)
     msp = doc.modelspace()
-    for name, (aci, _descr) in DXF_LAYERS.items():
+    layers = dict(DXF_LAYERS)
+    if grouped is None:
+        layers.pop("DIAGONALS", None)
+    for name, (aci, _descr) in layers.items():
         doc.layers.add(name, color=aci)
 
     x = np.asarray(raw["stations"], dtype=float)
@@ -477,11 +563,27 @@ def save_lines_plan_dxf(
     _frame(bx0, by0, bx1, by1)
     map_b = _view_mapper(bx0, by0, bx1, by1, 2.0 * half * 1.1, z_max * 1.08)
     cx = (bx0 + bx1) / 2.0
-    for i in range(1, x.size - 1):
-        y_sec, z_sec = _dense_section(heights, yw[i])
-        side = 1.0 if x[i] >= lpp / 2.0 else -1.0
-        pts = [map_b(side * float(yv), float(zv)) for yv, zv in zip(y_sec, z_sec)]
-        _polyline(pts, "SECTIONS")
+    if grouped is not None and grouped["stations"]:
+        for rec in grouped["stations"]:
+            p3 = np.asarray(rec["points"], dtype=float)
+            side = 1.0 if float(rec["value"]) >= lpp / 2.0 else -1.0
+            pts = [map_b(side * abs(float(yv)), float(zv))
+                   for yv, zv in zip(p3[:, 1], p3[:, 2])]
+            _polyline(pts, "SECTIONS")
+        for rec in grouped["diagonals"]:
+            p3 = np.asarray(rec["points"], dtype=float)
+            pts = [map_b(abs(float(yv)), float(zv))
+                   for yv, zv in zip(p3[:, 1], p3[:, 2])]
+            _polyline(pts, "DIAGONALS", linetype="DASHDOT")
+            _label(rec["label"], pts[-1][0] + 1.0, pts[-1][1] - 1.0,
+                   height=2.0)
+    else:
+        for i in range(1, x.size - 1):
+            y_sec, z_sec = _dense_section(heights, yw[i])
+            side = 1.0 if x[i] >= lpp / 2.0 else -1.0
+            pts = [map_b(side * float(yv), float(zv))
+                   for yv, zv in zip(y_sec, z_sec)]
+            _polyline(pts, "SECTIONS")
     dwl_y = [(map_b(-half * 1.05, z_top)[0], map_b(-half * 1.05, z_top)[1]),
              (map_b(half * 1.05, z_top)[0], map_b(half * 1.05, z_top)[1])]
     msp.add_line(*dwl_y, dxfattribs={"layer": "DWL", "lineweight": 50})
@@ -498,16 +600,28 @@ def save_lines_plan_dxf(
     map_s = _view_mapper(sx0, sy0, sx1, sy1, lpp * 1.06, z_max * 1.12)
     msp.add_line(map_s(0.0, z_top), map_s(lpp, z_top),
                  dxfattribs={"layer": "DWL", "lineweight": 50})
-    for frac, lt in ((0.25, "DASHED"), (0.50, "DASHED"), (0.75, "DASHDOT")):
-        target = frac * half
-        z_at = np.array([_buttock_height(yw[i], heights, target)
-                         for i in range(x.size)])
-        xq, zq = _dense_buttock(x, z_at)
-        _polyline([map_s(float(a), float(b)) for a, b in zip(xq, zq)],
-                  "BUTTOCKS", linetype=lt)
-        if not np.isnan(z_at[-1]):
-            p = map_s(lpp, float(z_at[-1]))
-            _label(f"{int(frac * 100)}%", p[0] + 1.0, p[1] - 1.0, height=2.0)
+    if grouped is not None and grouped["buttocks"]:
+        lts = ("DASHED", "DASHED", "DASHDOT")
+        for k, rec in enumerate(grouped["buttocks"]):
+            p3 = np.asarray(rec["points"], dtype=float)
+            pts = [map_s(float(xv), float(zv))
+                   for xv, zv in zip(p3[:, 0], p3[:, 2])]
+            _polyline(pts, "BUTTOCKS", linetype=lts[k % 3])
+            _label(rec["label"], pts[-1][0] + 1.0, pts[-1][1] - 1.0,
+                   height=2.0)
+    else:
+        for frac, lt in ((0.25, "DASHED"), (0.50, "DASHED"),
+                         (0.75, "DASHDOT")):
+            target = frac * half
+            z_at = np.array([_buttock_height(yw[i], heights, target)
+                             for i in range(x.size)])
+            xq, zq = _dense_buttock(x, z_at)
+            _polyline([map_s(float(a), float(b)) for a, b in zip(xq, zq)],
+                      "BUTTOCKS", linetype=lt)
+            if not np.isnan(z_at[-1]):
+                p = map_s(lpp, float(z_at[-1]))
+                _label(f"{int(frac * 100)}%", p[0] + 1.0, p[1] - 1.0,
+                       height=2.0)
     p = map_s(0.35 * lpp, z_top)
     _label("DWL", p[0], p[1] + 1.0, align="BOTTOM_CENTER")
     _label("SHEER VIEW (buttocks 25/50/75 % B/2)",
@@ -517,12 +631,22 @@ def save_lines_plan_dxf(
     px0, py0, px1, py1 = 156.0, 32.0, W - 12.0, 164.0
     _frame(px0, py0, px1, py1)
     map_p = _view_mapper(px0, py0, px1, py1, lpp * 1.08, half * 1.24)
-    for j in range(1, heights.size):
-        h = float(heights[j])
-        xq, yq = pchip(x, yw[:, j], factor=8)
-        dashed = h > z_top + 1e-9
-        _polyline([map_p(float(a), float(b)) for a, b in zip(xq, yq)],
-                  "WATERLINES", linetype="DASHED" if dashed else None)
+    if grouped is not None and grouped["waterlines"]:
+        for rec in grouped["waterlines"]:
+            p3 = np.asarray(rec["points"], dtype=float)
+            h = float(rec["value"])
+            dashed = h > z_top + 1e-9
+            _polyline([map_p(float(xv), float(yv))
+                       for xv, yv in zip(p3[:, 0], p3[:, 1])],
+                      "WATERLINES",
+                      linetype="DASHED" if dashed else None)
+    else:
+        for j in range(1, heights.size):
+            h = float(heights[j])
+            xq, yq = pchip(x, yw[:, j], factor=8)
+            dashed = h > z_top + 1e-9
+            _polyline([map_p(float(a), float(b)) for a, b in zip(xq, yq)],
+                      "WATERLINES", linetype="DASHED" if dashed else None)
     msp.add_line(map_p(0.0, half), map_p(lpp, half),
                  dxfattribs={"layer": "DECK"})
     p = map_p(0.9 * lpp, half)
