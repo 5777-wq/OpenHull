@@ -55,6 +55,10 @@ __all__ = [
     "main",
     "taskbook_template_text",
     "tool_check",
+    "tool_hull_attitude",
+    "tool_hull_iges",
+    "tool_hull_lines",
+    "tool_hull_register",
     "tool_optimize",
     "tool_rao",
     "tool_run",
@@ -63,7 +67,8 @@ __all__ = [
 
 # conservative per-call ceilings; each tool exposes timeout_s so the
 # calling agent can raise it for slow BEM scans
-_DEFAULT_TIMEOUT_S = {"check": 120, "run": 900, "optimize": 1800, "rao": 1800}
+_DEFAULT_TIMEOUT_S = {"check": 120, "run": 900, "optimize": 1800, "rao": 1800,
+                      "hull": 300}
 _STDOUT_TAIL_CHARS = 4000
 _STDERR_TAIL_CHARS = 2000
 
@@ -375,6 +380,169 @@ def tool_rao(
     return _payload(run, note=note)
 
 
+# ---------------------------------------------------------------------------
+# Stage 1 (blueprint 2026-11-27): handle-based hull tools over the shared
+# workspace ledger.  Same subprocess-wrapper discipline as the task-book
+# tools above; ARCHITECTURE.md section 3.2: tools exchange hull_id
+# HANDLES and compact summaries - raw vertex arrays only ever land in
+# artifact files.  Handles persist ONLY inside the `workspace` ledger
+# path: pass the SAME path on every call of a working session.
+# ---------------------------------------------------------------------------
+
+def _workspace_arg(workspace: str, tmp: str) -> str:
+    """Resolve the ledger path: caller's path, or an ephemeral per-call
+    one (declared in the payload so the agent knows handles die)."""
+    if workspace:
+        target = Path(workspace).expanduser()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        return str(target)
+    return str(Path(tmp) / "workspace.json")
+
+
+def tool_hull_register(
+    table_csv: str = "",
+    parent: str = "",
+    hull_id: str = "",
+    label: str = "",
+    lpp: float = 0.0,
+    beam: float = 0.0,
+    draft: float = 0.0,
+    workspace: str = "",
+    timeout_s: int = _DEFAULT_TIMEOUT_S["hull"],
+) -> str:
+    """Register a hull under a hull_id handle in the shared ledger.
+
+    Two sources, exactly one: ``table_csv`` — an offsets CSV text with
+    ``lpp``/``beam``/``draft`` (moulded scales, m) — or ``parent`` — a
+    packaged parent name (``series60_digitised`` | ``jbc_analytic``).
+    Output: the immutable snapshot JSON (Lpp/B/draft/displacement/Cb).
+    Handles persist ONLY inside the ``workspace`` ledger path — pass the
+    SAME path to hull_lines/hull_attitude/hull_iges of the same session;
+    with ``workspace`` empty the ledger is ephemeral for this call.
+    Duplicate ids refuse (register revisions under a NEW id).
+    """
+    with tempfile.TemporaryDirectory(prefix="openhull_mcp_hull_") as tmp:
+        ws_path = _workspace_arg(workspace, tmp)
+        argv = ["hull-register", "--hull-id", hull_id,
+                "--workspace", ws_path]
+        if label:
+            argv += ["--label", label]
+        if table_csv:
+            csv_path = Path(tmp) / "table.csv"
+            csv_path.write_text(table_csv, encoding="utf-8")
+            argv += [str(csv_path), "--lpp", str(lpp), "--beam", str(beam),
+                     "--draft", str(draft)]
+        elif parent:
+            argv += ["--parent", parent]
+        run = _run_cli(argv, cwd=Path(tmp), timeout_s=timeout_s)
+    payload = _payload(run)
+    if not workspace:
+        doc = json.loads(payload)
+        doc["workspace_ephemeral"] = True
+        doc.setdefault("note", "")
+        doc["note"] = str(doc["note"]) + " (ephemeral ledger: pass "
+        doc["note"] += "`workspace` to persist hull_id handles)"
+        payload = json.dumps(doc, ensure_ascii=False, indent=2)
+    return payload
+
+
+def tool_hull_lines(
+    hull_id: str,
+    planes: str,
+    workspace: str = "",
+    mirror: bool = False,
+    curve_file: bool = True,
+    dxf: bool = False,
+    mode: str = "engineering",
+    timeout_s: int = _DEFAULT_TIMEOUT_S["hull"],
+) -> str:
+    """Cut true lines-plan curves for a registered hull handle.
+
+    ``planes``: comma-separated kind@value tokens — station / waterline /
+    buttock take one value (m), diagonal takes diagonal@height@angle_deg
+    (e.g. ``waterline@8,station@140,diagonal@2@45``).  ``mirror`` also
+    cuts the y->-y side and merges the halves.  The stdout JSON carries
+    compact per-curve summaries ONLY; the full point arrays land in an
+    artifact JSON file when ``curve_file`` is true (never into the model
+    context).  ``mode="teaching"`` attaches plain-language notes and the
+    governing sources; the default engineering contract stays compact.
+    Needs the same ``workspace`` ledger path the hull was registered in.
+    """
+    with tempfile.TemporaryDirectory(prefix="openhull_mcp_lines_") as tmp:
+        ws_path = _workspace_arg(workspace, tmp)
+        argv = ["hull-lines", hull_id, "--planes", planes,
+                "--workspace", ws_path, "--mode", mode]
+        if mirror:
+            argv.append("--mirror")
+        artifacts: dict[str, Path] = {}
+        if curve_file:
+            out = Path(tmp) / "curves.json"
+            argv += ["--out", str(out)]
+            artifacts["curves.json"] = out
+        if dxf:
+            dxf_path = Path(tmp) / "lines_plan.dxf"
+            argv += ["--dxf", str(dxf_path)]
+            artifacts["lines_plan.dxf"] = dxf_path
+        run = _run_cli(argv, cwd=Path(tmp), timeout_s=timeout_s)
+    return _payload(run, artifacts=artifacts)
+
+
+def tool_hull_attitude(
+    hull_id: str,
+    draft_mid_m: float,
+    trim_deg: float = 0.0,
+    workspace: str = "",
+    mode: str = "engineering",
+    timeout_s: int = _DEFAULT_TIMEOUT_S["hull"],
+) -> str:
+    """Trimmed-waterplane buoyancy + waterplane particulars (two paths).
+
+    ``draft_mid_m`` — midship draft, m (within the tabulated span);
+    ``trim_deg`` — trim by the bow positive, |trim| <= 3 deg, heel is
+    NOT this tool's (large-angle stability chain).  Output: displacement
+    volume / LCB / VCB from two independent paths (sectional Simpson vs
+    closed-polyhedron clip; a relative difference beyond 1e-3 refuses)
+    plus the tilted waterplane area / LCF / inertias.  ``mode="teaching"``
+    attaches plain-language notes and sources.  Needs the same
+    ``workspace`` ledger path the hull was registered in.
+    """
+    with tempfile.TemporaryDirectory(prefix="openhull_mcp_att_") as tmp:
+        ws_path = _workspace_arg(workspace, tmp)
+        run = _run_cli(["hull-attitude", hull_id,
+                        "--draft", str(draft_mid_m),
+                        "--trim", str(trim_deg),
+                        "--workspace", ws_path, "--mode", mode],
+                       cwd=Path(tmp), timeout_s=timeout_s)
+    return _payload(run)
+
+
+def tool_hull_iges(
+    hull_id: str,
+    output_dir: str = "",
+    workspace: str = "",
+    timeout_s: int = _DEFAULT_TIMEOUT_S["hull"],
+) -> str:
+    """Export a registered hull's fitted skin as IGES entity 128.
+
+    The file lands in ``output_dir`` (or the call's temp dir, delivered
+    as an artifact path either way) and round-trips through the
+    packaged reader.  Needs the same ``workspace`` ledger path the hull
+    was registered in.
+    """
+    with tempfile.TemporaryDirectory(prefix="openhull_mcp_iges_") as tmp:
+        ws_path = _workspace_arg(workspace, tmp)
+        out_dir = Path(output_dir).expanduser() if output_dir else Path(tmp)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out = out_dir / "skin.igs"
+        run = _run_cli(["hull-iges", hull_id, "--out", str(out),
+                        "--workspace", ws_path],
+                       cwd=Path(tmp), timeout_s=timeout_s)
+    artifacts: dict[str, Path] = {}
+    if Path(str(out)).is_file():
+        artifacts["skin.igs"] = Path(str(out))
+    return _payload(run, artifacts=artifacts)
+
+
 def taskbook_template_text() -> str:
     """Return the packaged task book template (JBC-anchored example).
 
@@ -405,15 +573,20 @@ def build_server():
             "openhull_version to see installed capabilities; 2) fetch "
             "resource openhull://taskbook-template and adapt it into a "
             "task book; 3) openhull_check to preflight the guards; 4) "
-            "openhull_run for the full chain (dimensions, weight, "
+            "openhull_run for the full design chain (dimensions, weight, "
             "hydrostatics, IMO IS Code stability, resistance/propulsion, "
             "propeller, seakeeping) or openhull_optimize to sweep "
             "dimension ratios; 5) openhull_rao for zero-speed RAOs "
-            "(needs the seakeeping extra).  The toolchain refuses "
-            "out-of-applicability inputs with a stated reason — never "
-            "bypass a refusal by editing the guard; fix the task book.  "
-            "Stability criteria outcomes are reported, never decided: "
-            "the verdict belongs to the naval architect."
+            "(needs the seakeeping extra).  Handle-based hull tools "
+            "(Stage 1): openhull_hull_register puts a hull under a "
+            "hull_id in a workspace ledger; openhull_hull_lines / "
+            "openhull_hull_attitude / openhull_hull_iges then work on "
+            "the HANDLE — pass the SAME workspace path on every call of "
+            "a session, or handles do not persist.  The toolchain "
+            "refuses out-of-applicability inputs with a stated reason — "
+            "never bypass a refusal by editing the guard; fix the task "
+            "book.  Stability criteria outcomes are reported, never "
+            "decided: the verdict belongs to the naval architect."
         ),
     )
     # explicit wire names: harnesses flatten tool lists across servers,
@@ -425,6 +598,10 @@ def build_server():
         (tool_run, "openhull_run"),
         (tool_optimize, "openhull_optimize"),
         (tool_rao, "openhull_rao"),
+        (tool_hull_register, "openhull_hull_register"),
+        (tool_hull_lines, "openhull_hull_lines"),
+        (tool_hull_attitude, "openhull_hull_attitude"),
+        (tool_hull_iges, "openhull_hull_iges"),
     ):
         mcp.tool(name=name)(fn)
     mcp.resource("openhull://taskbook-template")(taskbook_template_text)

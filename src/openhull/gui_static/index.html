@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenHull 本地工作台</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header id="topbar">
+  <div class="top-left">
+    <div id="brand">
+      <svg class="brand-mark" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M2 12c3.5 2.4 7.5 3.2 11.8 2.4 2.3-.4 3.7-1.6 4.2-3.4H2.8L2 12Z"/>
+        <path d="M10 4v10"/>
+        <path d="M4.5 9.2h12.2"/>
+      </svg>
+      <span class="brand-name">OpenHull</span>
+      <span class="brand-sub">工作台</span>
+    </div>
+    <div class="divider-v" aria-hidden="true"></div>
+    <div class="vessel-picker">
+      <div class="select-wrap">
+        <select id="hullSelect" aria-label="选择船型">
+          <option value="">（登记一条船后出现在这里）</option>
+        </select>
+        <svg class="select-chevron" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 6l4 4 4-4"/>
+        </svg>
+      </div>
+      <div id="vesselDims" class="dims-strip" aria-live="polite"></div>
+    </div>
+  </div>
+  <div class="top-actions">
+    <label class="mode-toggle" for="modeTeaching" title="切换工程简报或教学原理注释">
+      <input type="checkbox" id="modeTeaching">
+      <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+      <span class="mode-label">教学模式</span>
+    </label>
+    <button id="snapshotBtn" type="button" title="导出可离线打开的单文件 3D 快照">
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M8 2.5v7.5m0 0l-3-3m3 3l3-3"/>
+        <path d="M2.5 11.5v1.3a1.2 1.2 0 0 0 1.2 1.2h8.6a1.2 1.2 0 0 0 1.2-1.2v-1.3"/>
+      </svg>
+      <span>导出 3D 快照</span>
+    </button>
+  </div>
+</header>
+
+<div class="workbench">
+  <div class="stage-column">
+    <section id="view3d" aria-label="三维船体与实时水线视口">
+      <canvas id="glCanvas"></canvas>
+      <div class="hud-top-left">
+        <span id="viewportTitle" class="hud-pill hud-label">三维船体视口</span>
+      </div>
+      <div class="hud-top-right" role="toolbar" aria-label="三维视角与交互工具">
+        <div class="view-pills" aria-label="左键操作模式">
+          <button type="button" class="tool-btn is-active" data-tool="orbit" title="左键拖动旋转视角">旋转</button>
+          <button type="button" class="tool-btn" data-tool="pan" title="左键拖动平移画面">平移</button>
+        </div>
+        <div class="view-pills">
+          <button type="button" class="view-btn is-active" data-cam="iso">等轴侧</button>
+          <button type="button" class="view-btn" data-cam="profile">侧视</button>
+          <button type="button" class="view-btn" data-cam="body">正横</button>
+          <button type="button" class="view-btn" data-cam="plan">俯视</button>
+          <button type="button" id="reset3dBtn" class="view-btn" title="重置三维相机视角">复位</button>
+        </div>
+        <div class="view-pills">
+          <button type="button" id="surfaceLinesBtn" class="hud-toggle" aria-pressed="false" title="在船壳表面显示真实型线">型线</button>
+          <button type="button" id="deckBtn" class="hud-toggle is-active" aria-pressed="true" title="盖上或敞开顶部甲板（敞口方便查看船壳内部）">封板</button>
+          <button type="button" id="xrayBtn" class="hud-toggle" aria-pressed="false" title="船壳半透明透视（方便查看对侧型线）">透视</button>
+          <button type="button" id="wireframeBtn" class="hud-toggle" aria-pressed="false" title="显示或隐藏船壳三角网格">网格</button>
+        </div>
+      </div>
+      <div id="hint3d">左键按所选「旋转/平移」拖动 · 滚轮放大缩小 · Shift/中键平移 · 双击复位</div>
+      <div id="hudAttitude" class="hud-bottom-right" aria-live="polite"></div>
+    </section>
+
+    <section id="linesWrap" aria-label="三向真实剖切型线图">
+      <div class="lines-header">
+        <div class="lines-title-group">
+          <h2>三向型线（真实剖切）</h2>
+          <span id="linesProbe" class="lines-probe"></span>
+        </div>
+        <div class="lines-tools">
+          <div class="lines-legend" aria-label="型线图例">
+            <span class="legend-item"><i class="swatch swatch-station"></i>横剖站线</span>
+            <span class="legend-item"><i class="swatch swatch-waterline"></i>水线</span>
+            <span class="legend-item"><i class="swatch swatch-buttock"></i>纵剖线</span>
+            <span class="legend-item"><i class="swatch swatch-diagonal"></i>斜剖线</span>
+            <span class="legend-item"><i class="swatch swatch-cut"></i>当前水线</span>
+          </div>
+          <button type="button" id="resetLinesBtn" class="lines-reset-btn" title="型线图滚轮缩放与拖动平移后的复位">型线复位</button>
+        </div>
+      </div>
+      <div class="lines-stage">
+        <canvas id="linesCanvas" width="1200" height="360"></canvas>
+      </div>
+    </section>
+  </div>
+
+  <aside id="panel" aria-label="静水力与浮态计算面板">
+    <section class="panel-section">
+      <div class="section-head">
+        <h2>静水力面板</h2>
+        <span id="draftLabel" class="val-pill">—</span>
+      </div>
+      <label class="slider-label" for="draftSlider">吃水深度（设计吃水内）</label>
+      <input type="range" id="draftSlider" min="0" max="1000" value="1000">
+      <div class="range-scale"><span>龙骨基线</span><span>设计满载</span></div>
+      <table id="hydroTable" class="data-table"></table>
+    </section>
+
+    <section class="panel-section">
+      <div class="section-head">
+        <h2>带纵倾浮态</h2>
+        <span id="trimLabel" class="val-pill">0.0°</span>
+      </div>
+      <label class="slider-label" for="trimSlider">纵倾角（正值=艏倾，±3° 内）</label>
+      <input type="range" id="trimSlider" min="-30" max="30" value="0">
+      <div class="range-scale"><span>-3.0° 艉倾</span><span>0° 正浮</span><span>+3.0° 艏倾</span></div>
+      <table id="trimTable" class="data-table"></table>
+    </section>
+
+    <div id="errorBox" role="alert" hidden></div>
+
+    <section id="teachingBox" class="teaching-card" hidden>
+      <h2 id="teachingTitle">教学注释</h2>
+      <ul id="teachingNotes"></ul>
+      <p id="teachingSources"></p>
+    </section>
+  </aside>
+</div>
+
+<script src="/static/three.min.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

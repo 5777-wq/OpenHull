@@ -1,0 +1,1734 @@
+/* OpenHull local workbench (Stage 1).
+ * Thin VIEW layer only: every naval number comes from the Python server API;
+ * this file only renders and delegates user input (AGENTS.md §7).
+ * Offline: all assets are served locally, zero external network requests. */
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+const LINE_COLORS = {
+  stations: "#60a5fa",
+  waterlines: "#34d399",
+  buttocks: "#fbbf24",
+  diagonals: "#c084fc",
+};
+
+const state = {
+  hullId: "",
+  snapshot: null,
+  mesh: null,
+  linesGroups: null,
+  draft: null,
+  trim: 0,
+  waterMesh: null,
+  waterFrame: null,
+  hullGroup: null,
+  outerMeshes: [],
+  innerMeshes: [],
+  deckCapMesh: null,
+  hullWire: null,
+  lines3dGroup: null,
+  stageGrid: null,
+  dockShadowPlane: null,
+  showWireframe: false,
+  showSurfaceLines: false,   // clean painted hull first; 型线 toggle on demand
+  showDeck: true,
+  xrayHull: false,
+  pointerTool: "orbit", // "orbit" | "pan"
+  hydroCtrl: null,
+  trimCtrl: null,
+  linesCtrl: null,
+  draftTimer: null,
+  trimTimer: null,
+};
+
+/* 2D Lines independent per-view interactive camera state */
+const linesCam = {
+  views: {
+    body: { zoom: 1.0, panX: 0, panY: 0 },
+    sheer: { zoom: 1.0, panX: 0, panY: 0 },
+    half: { zoom: 1.0, panX: 0, panY: 0 },
+  },
+  drag: false,
+  activeViewId: null,
+  pointerId: null,
+  lx: 0,
+  ly: 0,
+  hoverX: null,
+  hoverY: null,
+  boxes: [],
+};
+
+/* ------------------------------------------------------------------ */
+/* UI helpers                                                         */
+function syncRangeTrack(el) {
+  const min = Number(el.min || 0);
+  const max = Number(el.max || 100);
+  const val = Number(el.value || 0);
+  const pct = max > min ? ((val - min) / (max - min)) * 100 : 0;
+  el.style.setProperty("--pct", `${Math.max(0, Math.min(100, pct)).toFixed(2)}%`);
+}
+
+function fmtTrim(deg) {
+  const v = Number(deg || 0);
+  if (Math.abs(v) < 0.05) return "0.0°";
+  return `${v > 0 ? "+" : ""}${v.toFixed(1)}°`;
+}
+
+function updateHudAttitude() {
+  const hud = $("hudAttitude");
+  if (!state.snapshot || state.draft == null) {
+    hud.textContent = "";
+    return;
+  }
+  hud.textContent = `吃水 ${state.draft.toFixed(2)} m · 纵倾 ${fmtTrim(state.trim)}`;
+}
+
+function renderVesselDims(snap) {
+  const strip = $("vesselDims");
+  if (!snap) {
+    strip.innerHTML = "";
+    return;
+  }
+  const items = [
+    ["垂线间长", `${snap.lpp_m.toFixed(1)} m`],
+    ["型宽", `${snap.beam_m.toFixed(1)} m`],
+    ["设计吃水", `${snap.draft_m.toFixed(2)} m`],
+  ];
+  strip.innerHTML = items
+    .map(([k, v]) => `<span class="dim-chip">${k} <b>${v}</b></span>`)
+    .join("");
+}
+
+function setActiveCamBtn(name) {
+  document.querySelectorAll(".view-btn[data-cam]").forEach((btn) => {
+    btn.classList.toggle("is-active", btn.dataset.cam === name);
+  });
+}
+
+function setPointerTool(tool) {
+  state.pointerTool = tool;
+  document.querySelectorAll(".tool-btn[data-tool]").forEach((btn) => {
+    btn.classList.toggle("is-active", btn.dataset.tool === tool);
+  });
+  const canvas = $("glCanvas");
+  if (canvas) canvas.style.cursor = tool === "pan" ? "move" : "grab";
+}
+
+/* ------------------------------------------------------------------ */
+/* API helpers: §6 refusals surface verbatim with actionable recovery */
+async function api(path, signal, hint) {
+  const res = await fetch(path, signal ? { signal } : undefined);
+  const doc = await res.json();
+  if (!doc.ok) {
+    const e = doc.error || {};
+    let msg = `拒绝：${e.field || "?"} = ${e.value ?? "?"}\n` +
+              `允许范围：${e.allowed || "?"}\n理由：${e.why || "?"}`;
+    if (hint) msg += `\n操作提示：${hint}`;
+    showError(msg);
+    const err = new Error("api refusal");
+    err.isRefusal = true;
+    throw err;
+  }
+  clearError();
+  return doc;
+}
+
+function showError(text) {
+  const box = $("errorBox");
+  box.textContent = text;
+  box.hidden = false;
+  const tt = $("trimTable");
+  if (tt) tt.classList.add("is-stale");
+}
+
+function clearError() {
+  $("errorBox").hidden = true;
+  const tt = $("trimTable");
+  if (tt) tt.classList.remove("is-stale");
+}
+
+/* ------------------------------------------------------------------ */
+/* 3D viewport (Three.js, ship coordinate frame: x fwd, y port, z up) */
+let renderer3d, scene3d, camera3d, keyLight3d, fillLight3d, rimLight3d;
+const orbitTarget = { yaw: -0.78, pitch: 0.28, dist: 100, cx: 0, cy: 0, cz: 0 };
+const orbitCur = { yaw: -0.78, pitch: 0.28, dist: 100, cx: 0, cy: 0, cz: 0 };
+const orbitHome = { cx: 0, cy: 0, cz: 0, dist: 100 };
+const dragState = { active: false, mode: null, pointerId: null, lx: 0, ly: 0 };
+
+const CAM_PRESETS = {
+  iso: { yaw: -0.78, pitch: 0.28 },
+  profile: { yaw: -Math.PI / 2, pitch: 0.03 },
+  body: { yaw: 0.0, pitch: 0.04 },
+  plan: { yaw: -Math.PI / 2, pitch: 1.52 },
+};
+
+function buildStudioEnv(renderer) {
+  try {
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    pmrem.compileEquirectangularShader();
+    const envScene = new THREE.Scene();
+    envScene.background = new THREE.Color(0x090d16);
+
+    // Narrow high-contrast studio light strips for sharp automotive/hull specular ribbons
+    const topBox = new THREE.Mesh(
+      new THREE.PlaneGeometry(34, 5),
+      new THREE.MeshBasicMaterial({ color: 0xe2e8f0, side: THREE.DoubleSide })
+    );
+    topBox.position.set(0, 14, 4);
+    topBox.lookAt(0, 0, 0);
+    envScene.add(topBox);
+
+    const sideBox = new THREE.Mesh(
+      new THREE.PlaneGeometry(30, 5),
+      new THREE.MeshBasicMaterial({ color: 0x7dd3fc, side: THREE.DoubleSide })
+    );
+    sideBox.position.set(-16, -6, 6);
+    sideBox.lookAt(0, 0, 0);
+    envScene.add(sideBox);
+
+    const lowFill = new THREE.Mesh(
+      new THREE.PlaneGeometry(26, 6),
+      new THREE.MeshBasicMaterial({ color: 0x1e293b, side: THREE.DoubleSide })
+    );
+    lowFill.position.set(12, 10, -8);
+    lowFill.lookAt(0, 0, 0);
+    envScene.add(lowFill);
+
+    const rt = pmrem.fromScene(envScene, 0.04);
+    pmrem.dispose();
+    return rt.texture;
+  } catch (_) {
+    return null;
+  }
+}
+
+function applyCamPreset(name) {
+  const preset = CAM_PRESETS[name];
+  if (!preset) return;
+  orbitTarget.yaw = preset.yaw;
+  orbitTarget.pitch = preset.pitch;
+  orbitTarget.cx = orbitHome.cx;
+  orbitTarget.cy = orbitHome.cy;
+  orbitTarget.cz = orbitHome.cz;
+  orbitTarget.dist = orbitHome.dist;
+  setActiveCamBtn(name);
+}
+
+function init3d() {
+  const canvas = $("glCanvas");
+  renderer3d = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
+  renderer3d.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer3d.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer3d.toneMappingExposure = 1.04;
+  renderer3d.shadowMap.enabled = true;
+  renderer3d.shadowMap.type = THREE.PCFSoftShadowMap;
+
+  scene3d = new THREE.Scene();
+  // vertical gradient backdrop (dusk shipyard sky) instead of flat black
+  const bgCanvas = document.createElement("canvas");
+  bgCanvas.width = 2; bgCanvas.height = 512;
+  const bgCtx = bgCanvas.getContext("2d");
+  const bgGrad = bgCtx.createLinearGradient(0, 0, 0, 512);
+  bgGrad.addColorStop(0.0, "#16243c");
+  bgGrad.addColorStop(0.55, "#0c1526");
+  bgGrad.addColorStop(1.0, "#04070d");
+  bgCtx.fillStyle = bgGrad; bgCtx.fillRect(0, 0, 2, 512);
+  scene3d.background = new THREE.CanvasTexture(bgCanvas);
+  const envTex = buildStudioEnv(renderer3d);
+  if (envTex) scene3d.environment = envTex;
+
+  camera3d = new THREE.PerspectiveCamera(42, 1, 0.5, 30000);
+  camera3d.up = new THREE.Vector3(0, 0, 1);
+
+  scene3d.add(new THREE.HemisphereLight(0xd6e6ff, 0x12203a, 0.78));
+
+  keyLight3d = new THREE.DirectionalLight(0xfff1dd, 1.12);
+  keyLight3d.position.set(220, -240, 180);
+  keyLight3d.castShadow = true;
+  keyLight3d.shadow.mapSize.set(2048, 2048);
+  keyLight3d.shadow.bias = -0.0003;
+  scene3d.add(keyLight3d);
+  scene3d.add(keyLight3d.target);
+
+  fillLight3d = new THREE.DirectionalLight(0x9fc4ee, 0.42);
+  fillLight3d.position.set(-220, 260, 140);
+  scene3d.add(fillLight3d);
+
+  rimLight3d = new THREE.DirectionalLight(0x4cc2ff, 0.62);
+  rimLight3d.position.set(-160, 320, -60);
+  scene3d.add(rimLight3d);
+
+  const resize = () => {
+    const w = Math.max(1, canvas.clientWidth);
+    const h = Math.max(1, canvas.clientHeight);
+    renderer3d.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer3d.setSize(w, h, false);
+    camera3d.aspect = w / h;
+    camera3d.updateProjectionMatrix();
+  };
+  window.addEventListener("resize", resize);
+  if (typeof ResizeObserver === "function") {
+    new ResizeObserver(resize).observe(canvas.parentElement);
+  }
+  resize();
+
+  canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+  canvas.addEventListener("pointerdown", (e) => {
+    if (e.button === 1 || e.button === 2 || e.shiftKey || e.altKey || state.pointerTool === "pan") {
+      dragState.mode = "pan";
+    } else if (e.button === 0) {
+      dragState.mode = "orbit";
+    } else {
+      return;
+    }
+    dragState.active = true;
+    dragState.pointerId = e.pointerId;
+    dragState.lx = e.clientX;
+    dragState.ly = e.clientY;
+    try {
+      canvas.setPointerCapture(e.pointerId);
+    } catch (_) {
+      // ignore if capture is unsupported
+    }
+    canvas.style.cursor = "grabbing";
+  });
+
+  const endDrag = (e) => {
+    if (!dragState.active) return;
+    if (dragState.pointerId !== null && e && e.pointerId !== undefined && e.pointerId !== dragState.pointerId) {
+      return;
+    }
+    dragState.active = false;
+    dragState.mode = null;
+    dragState.pointerId = null;
+    canvas.style.cursor = state.pointerTool === "pan" ? "move" : "grab";
+  };
+
+  window.addEventListener("pointerup", endDrag);
+  window.addEventListener("pointercancel", endDrag);
+
+  window.addEventListener("pointermove", (e) => {
+    if (!dragState.active) return;
+    if (dragState.pointerId !== null && e.pointerId !== dragState.pointerId) return;
+    const dx = e.clientX - dragState.lx;
+    const dy = e.clientY - dragState.ly;
+    if (dx === 0 && dy === 0) return;
+    dragState.lx = e.clientX;
+    dragState.ly = e.clientY;
+    setActiveCamBtn("");
+
+    if (dragState.mode === "orbit") {
+      orbitTarget.yaw -= dx * 0.0075;
+      orbitTarget.pitch = Math.max(-1.45, Math.min(1.54, orbitTarget.pitch + dy * 0.0065));
+    } else if (dragState.mode === "pan") {
+      // Read true camera screen basis directly so pan never breaks at top-down pitch
+      camera3d.updateMatrixWorld();
+      const right = new THREE.Vector3().setFromMatrixColumn(camera3d.matrixWorld, 0).normalize();
+      const up = new THREE.Vector3().setFromMatrixColumn(camera3d.matrixWorld, 1).normalize();
+      const panScale = orbitCur.dist * 0.0016;
+      orbitTarget.cx += (-right.x * dx + up.x * dy) * panScale;
+      orbitTarget.cy += (-right.y * dx + up.y * dy) * panScale;
+      orbitTarget.cz += (-right.z * dx + up.z * dy) * panScale;
+    }
+  });
+
+  canvas.addEventListener(
+    "wheel",
+    (e) => {
+      e.preventDefault();
+      const step = e.deltaMode === 1 ? e.deltaY * 28 : e.deltaY;
+      const minD = Math.max(2, orbitHome.dist * 0.03);
+      const maxD = Math.max(2000, orbitHome.dist * 6);
+      orbitTarget.dist = Math.max(minD, Math.min(maxD, orbitTarget.dist * Math.exp(step * 0.0016)));
+    },
+    { passive: false }
+  );
+
+  canvas.addEventListener("dblclick", () => applyCamPreset("iso"));
+
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const tick = () => {
+    requestAnimationFrame(tick);
+    const k = 0.28;
+    orbitCur.yaw = lerp(orbitCur.yaw, orbitTarget.yaw, k);
+    orbitCur.pitch = lerp(orbitCur.pitch, orbitTarget.pitch, k);
+    orbitCur.dist = lerp(orbitCur.dist, orbitTarget.dist, k);
+    orbitCur.cx = lerp(orbitCur.cx, orbitTarget.cx, k);
+    orbitCur.cy = lerp(orbitCur.cy, orbitTarget.cy, k);
+    orbitCur.cz = lerp(orbitCur.cz, orbitTarget.cz, k);
+
+    const r = Math.max(orbitCur.dist, 1);
+    camera3d.position.set(
+      orbitCur.cx + r * Math.cos(orbitCur.pitch) * Math.cos(orbitCur.yaw),
+      orbitCur.cy + r * Math.cos(orbitCur.pitch) * Math.sin(orbitCur.yaw),
+      orbitCur.cz + r * Math.sin(orbitCur.pitch)
+    );
+    camera3d.lookAt(orbitCur.cx, orbitCur.cy, orbitCur.cz);
+    renderer3d.render(scene3d, camera3d);
+  };
+  tick();
+}
+
+function disposeObject(obj) {
+  if (!obj) return;
+  scene3d.remove(obj);
+  if (obj.traverse) {
+    obj.traverse((child) => {
+      if (child.geometry) child.geometry.dispose();
+      if (child.material) {
+        if (Array.isArray(child.material)) child.material.forEach((m) => m.dispose());
+        else child.material.dispose();
+      }
+    });
+  }
+}
+
+function buildSubGeom(posAttr, faceList, flipWinding) {
+  const idx = [];
+  for (let i = 0; i < faceList.length; i++) {
+    const f = faceList[i];
+    if (flipWinding) idx.push(f[0], f[2], f[1]);
+    else idx.push(f[0], f[1], f[2]);
+  }
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute("position", posAttr);
+  geom.setIndex(idx);
+  geom.computeVertexNormals();
+  return geom;
+}
+
+function updateHullSurfaceStyle() {
+  for (const m of state.outerMeshes) {
+    const mat = m.material;
+    if (state.xrayHull) {
+      mat.transparent = true;
+      mat.opacity = 0.24;
+      mat.depthWrite = false;
+    } else {
+      mat.transparent = false;
+      mat.opacity = 1.0;
+      mat.depthWrite = true;
+    }
+    mat.needsUpdate = true;
+  }
+  for (const m of state.innerMeshes) {
+    m.visible = !state.xrayHull;
+  }
+  if (state.deckCapMesh) {
+    state.deckCapMesh.visible = state.showDeck;
+    const dmat = state.deckCapMesh.material;
+    dmat.transparent = state.xrayHull;
+    dmat.opacity = state.xrayHull ? 0.16 : 1.0;
+    dmat.depthWrite = !state.xrayHull;
+    dmat.needsUpdate = true;
+  }
+}
+
+function showHull(meshDoc, snapshot) {
+  disposeObject(state.hullGroup);
+  disposeObject(state.hullWire);
+  disposeObject(state.stageGrid);
+  disposeObject(state.dockShadowPlane);
+  disposeObject(state.lines3dGroup);
+  state.hullGroup = null;
+  state.outerMeshes = [];
+  state.innerMeshes = [];
+  state.deckCapMesh = null;
+  state.dockShadowPlane = null;
+  state.lines3dGroup = null;
+
+  const { vertices, faces, face_groups: fg } = meshDoc;
+  const posAttr = new THREE.Float32BufferAttribute(vertices.flatMap((v) => v), 3);
+  state.paintWaterZ = snapshot.draft_m;   // the paint line starts at the
+                                          // design waterline
+
+  // Split shell (smooth curved surface) vs closures (sharp planar transom/stem/keel)
+  // vs optional deck cap so 90 deg edges never smear shading across faces
+  const shellFaces = [];
+  const closureFaces = [];
+  const deckFaces = [];
+  if (fg && (fg.skin || fg.mirror)) {
+    const pushRange = (dst, rng) => {
+      if (!rng) return;
+      for (let i = rng[0]; i < rng[1]; i++) dst.push(faces[i]);
+    };
+    pushRange(shellFaces, fg.skin);
+    pushRange(shellFaces, fg.mirror);
+    pushRange(closureFaces, fg.transom);
+    pushRange(closureFaces, fg.stem);
+    pushRange(closureFaces, fg.baseline);
+    pushRange(deckFaces, fg.deck);
+  } else {
+    for (const f of faces) shellFaces.push(f);
+  }
+
+  const hullGroup = new THREE.Group();
+
+  // Classic naval two-tone paint split EXACTLY at the live waterline:
+  // the shader swaps to the antifouling colour below uWaterZ, so the
+  // paint line follows the draft slider (and the tilted waterplane).
+  const PAINT_ABOVE = 0xaec3d9;   // steel grey-blue topsides
+  const PAINT_BELOW = 0x8a4038;   // antifouling red below the waterline
+  const applyWaterlinePaint = (mat, tag) => {
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uWaterZ = { value: state.paintWaterZ ?? 0 };
+      shader.uniforms.uBelowColor = { value: new THREE.Color(PAINT_BELOW) };
+      mat.userData.paintShader = shader;
+      shader.vertexShader = shader.vertexShader
+        .replace("#include <common>",
+                 "#include <common>\nvarying vec3 vWPos;")
+        .replace("#include <begin_vertex>",
+                 "#include <begin_vertex>\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;");
+      shader.fragmentShader = shader.fragmentShader
+        .replace("#include <common>",
+                 "#include <common>\nvarying vec3 vWPos;\nuniform float uWaterZ;\nuniform vec3 uBelowColor;")
+        .replace("vec4 diffuseColor = vec4( diffuse, opacity );",
+                 "vec4 diffuseColor = vec4( diffuse, opacity );\n"
+                 + "float below = step(vWPos.z, uWaterZ);\n"
+                 + "diffuseColor.rgb = mix(diffuseColor.rgb, uBelowColor, below);");
+    };
+    // one program per material: three.js keys the cache on this string,
+    // and sharing would skip the later materials' onBeforeCompile hooks
+    mat.customProgramCacheKey = () => "waterline-paint-" + tag;
+  };
+  state.paintedMats = [];
+
+  const outerMat = new THREE.MeshPhysicalMaterial({
+    color: PAINT_ABOVE,
+    metalness: 0.24,
+    roughness: 0.38,
+    clearcoat: 0.22,
+    clearcoatRoughness: 0.30,
+    envMapIntensity: 0.85,
+    side: THREE.FrontSide,
+    polygonOffset: true,
+    polygonOffsetFactor: 2,
+    polygonOffsetUnits: 2,
+  });
+  applyWaterlinePaint(outerMat, "outer");
+  state.paintedMats.push(outerMat);
+
+  const innerMat = new THREE.MeshStandardMaterial({
+    color: 0x42506a,
+    metalness: 0.08,
+    roughness: 0.78,
+    envMapIntensity: 0.35,
+    side: THREE.FrontSide,
+    polygonOffset: true,
+    polygonOffsetFactor: 2,
+    polygonOffsetUnits: 2,
+  });
+  applyWaterlinePaint(innerMat, "inner");
+  state.paintedMats.push(innerMat);
+
+  const closureMat = new THREE.MeshStandardMaterial({
+    color: PAINT_ABOVE,
+    metalness: 0.20,
+    roughness: 0.52,
+    envMapIntensity: 0.75,
+    side: THREE.FrontSide,
+    polygonOffset: true,
+    polygonOffsetFactor: 2,
+    polygonOffsetUnits: 2,
+  });
+  applyWaterlinePaint(closureMat, "closure");
+  state.paintedMats.push(closureMat);
+
+  const shellOutGeom = buildSubGeom(posAttr, shellFaces, false);
+  const shellOutMesh = new THREE.Mesh(shellOutGeom, outerMat);
+  shellOutMesh.castShadow = true;
+  shellOutMesh.receiveShadow = true;
+  hullGroup.add(shellOutMesh);
+  state.outerMeshes.push(shellOutMesh);
+
+  const shellInGeom = buildSubGeom(posAttr, shellFaces, true);
+  const shellInMesh = new THREE.Mesh(shellInGeom, innerMat);
+  shellInMesh.castShadow = true;
+  shellInMesh.receiveShadow = true;
+  hullGroup.add(shellInMesh);
+  state.innerMeshes.push(shellInMesh);
+
+  if (closureFaces.length) {
+    const closeOutGeom = buildSubGeom(posAttr, closureFaces, false);
+    const closeOutMesh = new THREE.Mesh(closeOutGeom, closureMat);
+    closeOutMesh.castShadow = true;
+    closeOutMesh.receiveShadow = true;
+    hullGroup.add(closeOutMesh);
+    state.outerMeshes.push(closeOutMesh);
+
+    const closeInGeom = buildSubGeom(posAttr, closureFaces, true);
+    const closeInMesh = new THREE.Mesh(closeInGeom, innerMat);
+    closeInMesh.castShadow = true;
+    closeInMesh.receiveShadow = true;
+    hullGroup.add(closeInMesh);
+    state.innerMeshes.push(closeInMesh);
+  }
+
+  if (deckFaces.length) {
+    const deckGeom = buildSubGeom(posAttr, deckFaces, false);
+    const deckMat = new THREE.MeshStandardMaterial({
+      color: 0x1e2836,
+      metalness: 0.14,
+      roughness: 0.82,
+      envMapIntensity: 0.35,
+      side: THREE.DoubleSide,
+    });
+    const deckMesh = new THREE.Mesh(deckGeom, deckMat);
+    deckMesh.castShadow = true;
+    deckMesh.receiveShadow = true;
+    hullGroup.add(deckMesh);
+    state.deckCapMesh = deckMesh;
+  }
+
+  // Crisp silhouette rim along open gunwale sheer, transom and keel seams
+  const creaseGeom = new THREE.EdgesGeometry(shellOutGeom, 32);
+  const creaseLines = new THREE.LineSegments(
+    creaseGeom,
+    new THREE.LineBasicMaterial({ color: 0xa9bdd4, transparent: true, opacity: 0.26 })
+  );
+  hullGroup.add(creaseLines);
+
+  state.hullGroup = hullGroup;
+  updateHullSurfaceStyle();
+  scene3d.add(hullGroup);
+
+  const wireGeom = new THREE.BufferGeometry();
+  wireGeom.setAttribute("position", posAttr);
+  wireGeom.setIndex(faces.flat());
+  const wireMat = new THREE.MeshBasicMaterial({
+    color: 0x38bdf8,
+    wireframe: true,
+    transparent: true,
+    opacity: 0.18,
+    depthWrite: false,
+  });
+  state.hullWire = new THREE.Mesh(wireGeom, wireMat);
+  state.hullWire.visible = state.showWireframe;
+  scene3d.add(state.hullWire);
+
+  let minX = Infinity, maxX = -Infinity;
+  let minY = Infinity, maxY = -Infinity;
+  let minZ = Infinity, maxZ = -Infinity;
+  for (const [x, y, z] of vertices) {
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+  }
+  const cx = (minX + maxX) / 2;
+  const cy = (minY + maxY) / 2;
+  const cz = (minZ + maxZ) / 2;
+  const span = Math.max(maxX - minX, maxY - minY, 10);
+  const floorZ = Math.min(0, minZ);
+
+  // Fit directional raking shadow frustum cleanly around the active vessel
+  if (keyLight3d) {
+    const r = span * 0.72;
+    keyLight3d.position.set(cx + span * 0.56, cy - span * 0.72, cz + span * 0.44);
+    keyLight3d.target.position.set(cx, cy, cz);
+    keyLight3d.target.updateMatrixWorld();
+    keyLight3d.shadow.camera.left = -r;
+    keyLight3d.shadow.camera.right = r;
+    keyLight3d.shadow.camera.top = r;
+    keyLight3d.shadow.camera.bottom = -r;
+    keyLight3d.shadow.camera.near = span * 0.1;
+    keyLight3d.shadow.camera.far = span * 3.5;
+    keyLight3d.shadow.normalBias = Math.max(0.02, span * 0.0005);
+    keyLight3d.shadow.camera.updateProjectionMatrix();
+  }
+  if (fillLight3d) fillLight3d.position.set(cx - span * 0.65, cy + span * 0.70, cz + span * 0.36);
+  if (rimLight3d) rimLight3d.position.set(cx - span * 0.40, cy + span * 0.90, cz - span * 0.15);
+
+  const grid = new THREE.GridHelper(span * 1.45, 24, 0x20293b, 0x131823);
+  grid.rotation.x = Math.PI / 2;
+  grid.position.set(cx, 0, floorZ);
+  scene3d.add(grid);
+  state.stageGrid = grid;
+
+  const shadowFloor = new THREE.Mesh(
+    new THREE.PlaneGeometry(span * 1.45, span * 1.45),
+    new THREE.ShadowMaterial({ opacity: 0.48 })
+  );
+  shadowFloor.position.set(cx, 0, floorZ + 0.02);
+  shadowFloor.receiveShadow = true;
+  scene3d.add(shadowFloor);
+  state.dockShadowPlane = shadowFloor;
+
+  orbitHome.cx = cx;
+  orbitHome.cy = cy;
+  orbitHome.cz = cz;
+  orbitHome.dist = span * 1.32;
+
+  Object.assign(orbitTarget, {
+    yaw: CAM_PRESETS.iso.yaw,
+    pitch: CAM_PRESETS.iso.pitch,
+    cx, cy, cz,
+    dist: orbitHome.dist,
+  });
+  Object.assign(orbitCur, orbitTarget);
+  setActiveCamBtn("iso");
+
+  $("viewportTitle").textContent = `三维船体 · ${state.hullId}`;
+  showWater(snapshot.draft_m, state.trim);
+}
+
+function showLines3d(groups) {
+  disposeObject(state.lines3dGroup);
+  state.lines3dGroup = null;
+  if (!groups) return;
+
+  const group = new THREE.Group();
+  const mats = {
+    stations: new THREE.LineBasicMaterial({ color: 0x60a5fa, transparent: true, opacity: 0.78 }),
+    waterlines: new THREE.LineBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.85 }),
+    buttocks: new THREE.LineBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.76 }),
+    diagonals: new THREE.LineBasicMaterial({ color: 0xc084fc, transparent: true, opacity: 0.68 }),
+  };
+
+  for (const kind of ["stations", "waterlines", "buttocks", "diagonals"]) {
+    const mat = mats[kind];
+    for (const curve of groups[kind] || []) {
+      if (!curve.points || curve.points.length < 2) continue;
+      const flat = [];
+      for (const p of curve.points) {
+        flat.push(p[0], p[1], p[2]);
+      }
+      const geom = new THREE.BufferGeometry();
+      geom.setAttribute("position", new THREE.Float32BufferAttribute(flat, 3));
+      const line = curve.closed ? new THREE.LineLoop(geom, mat) : new THREE.Line(geom, mat);
+      group.add(line);
+    }
+  }
+  group.visible = state.showSurfaceLines;
+  state.lines3dGroup = group;
+  scene3d.add(group);
+}
+
+function showWater(draftM, trimDeg) {
+  disposeObject(state.waterMesh);
+  disposeObject(state.waterFrame);
+  state.waterMesh = null;
+  state.waterFrame = null;
+  if (!state.mesh) return;
+
+  // the two-tone hull paint follows the LIVE waterline
+  state.paintWaterZ = draftM;
+  for (const m of state.paintedMats || []) {
+    if (m.userData.paintShader) {
+      m.userData.paintShader.uniforms.uWaterZ.value = draftM;
+    }
+  }
+
+  const xs = state.mesh.vertices.map((v) => v[0]);
+  const ys = state.mesh.vertices.map((v) => v[1]);
+  const lo = Math.min(...xs), hi = Math.max(...xs);
+  const ylo = Math.min(...ys), yhi = Math.max(...ys);
+  const w = Math.max((hi - lo) * 1.14, 10);
+  const b = Math.max((yhi - ylo) * 2.1, w * 0.34);
+
+  const planeGeom = new THREE.PlaneGeometry(w, b);
+  // radial falloff water: denser teal near the hull, fading to the
+  // dark horizon - reads as water instead of a glass sheet
+  const wTexCanvas = document.createElement("canvas");
+  wTexCanvas.width = wTexCanvas.height = 512;
+  const wCtx = wTexCanvas.getContext("2d");
+  const wGrad = wCtx.createRadialGradient(256, 256, 30, 256, 256, 310);
+  wGrad.addColorStop(0.0, "rgba(70,150,190,0.95)");
+  wGrad.addColorStop(0.55, "rgba(34,92,134,0.80)");
+  wGrad.addColorStop(1.0, "rgba(14,44,74,0.45)");
+  wCtx.fillStyle = wGrad; wCtx.fillRect(0, 0, 512, 512);
+  const plane = new THREE.Mesh(
+    planeGeom,
+    new THREE.MeshBasicMaterial({
+      map: new THREE.CanvasTexture(wTexCanvas),
+      transparent: true,
+      opacity: 0.42,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    })
+  );
+  plane.renderOrder = 4;
+
+  const edgeGeom = new THREE.EdgesGeometry(planeGeom);
+  const frame = new THREE.LineSegments(
+    edgeGeom,
+    new THREE.LineBasicMaterial({
+      color: 0x7fb8d8,
+      transparent: true,
+      opacity: 0.5,
+    })
+  );
+
+  // Tilt waterplane by trim (ship frame: z-up, x fwd; normal = (-tan, 0, 1)/norm)
+  const t = Math.tan(((trimDeg || 0) * Math.PI) / 180);
+  const quat = new THREE.Quaternion().setFromUnitVectors(
+    new THREE.Vector3(0, 0, 1),
+    new THREE.Vector3(-t, 0, 1).normalize()
+  );
+  const pos = new THREE.Vector3((lo + hi) / 2, 0, draftM);
+  plane.quaternion.copy(quat);
+  plane.position.copy(pos);
+  frame.quaternion.copy(quat);
+  frame.position.copy(pos);
+
+  state.waterMesh = plane;
+  state.waterFrame = frame;
+  scene3d.add(plane);
+  scene3d.add(frame);
+}
+
+/* ------------------------------------------------------------------ */
+/* HiDPI 2D lines plan (Free!SHIP / naval engineering standard)       */
+/* - Body Plan (left): aft-body left (-y), fore-body right (+y), CL   */
+/* - Sheer Plan (top-right): vertical stations, waterlines, buttocks  */
+/* - Half-Breadth Plan (bottom-right): TRUE half-breadth 0..+B/2 only */
+function curveMeanY(curve) {
+  let sum = 0;
+  for (const p of curve.points) sum += p[1];
+  return curve.points.length ? sum / curve.points.length : 0;
+}
+
+function strokePolyline(ctx, pts, sx, sy, fx, fy) {
+  if (!pts || pts.length < 2) return;
+  ctx.beginPath();
+  for (let i = 0; i < pts.length; i++) {
+    const px = sx(fx(pts[i]));
+    const py = sy(fy(pts[i]));
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.stroke();
+}
+
+/* Extract only the positive-y (starboard half-breadth) contiguous spans of a loop,
+ * interpolating exact y = 0 crossings so closed waterlines never chord across CL. */
+function halfBreadthRuns(points, closed) {
+  const n = points.length;
+  if (n < 2) return [];
+  const src = closed ? [...points, points[0]] : points;
+  const runs = [];
+  let cur = [];
+  const eps = -0.02;
+
+  for (let i = 0; i < src.length; i++) {
+    const p = src[i];
+    const inside = p[1] >= eps;
+    if (i > 0) {
+      const prev = src[i - 1];
+      const prevInside = prev[1] >= eps;
+      if (inside !== prevInside) {
+        const denom = prev[1] - p[1];
+        const t = Math.abs(denom) > 1e-12 ? prev[1] / denom : 0.5;
+        const cross = [
+          prev[0] + t * (p[0] - prev[0]),
+          0.0,
+          prev[2] + t * (p[2] - prev[2]),
+        ];
+        if (prevInside) {
+          cur.push(cross);
+          if (cur.length >= 2) runs.push(cur);
+          cur = [];
+        } else {
+          cur = [cross];
+        }
+      }
+    }
+    if (inside) cur.push([p[0], Math.max(0, p[1]), p[2]]);
+  }
+  if (cur.length >= 2) runs.push(cur);
+  return runs;
+}
+
+function drawLines(groups, snapshot) {
+  const canvas = $("linesCanvas");
+  if (!canvas || !groups || !snapshot) return;
+
+  const rect = canvas.getBoundingClientRect();
+  const cssW = rect.width > 40 ? Math.round(rect.width) : 1200;
+  const cssH = rect.height > 40 ? Math.round(rect.height) : 360;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
+    canvas.width = Math.round(cssW * dpr);
+    canvas.height = Math.round(cssH * dpr);
+  }
+
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cssW, cssH);
+
+  const L = snapshot.lpp_m;
+  const halfB = snapshot.beam_m / 2;
+  const T = snapshot.draft_m;
+  const margin = 10;
+  const gap = 8;
+  const leftW = Math.max(195, Math.min(280, Math.round(cssW * 0.25)));
+  const rightW = Math.max(240, cssW - margin * 2 - gap - leftW);
+  const topH = Math.round((cssH - margin * 2 - gap) * 0.45);
+  const botH = cssH - margin * 2 - gap - topH;
+
+  // Deduplicate plane positions cleanly for reference gridlines
+  const stationXs = Array.from(new Set((groups.stations || []).map((c) => Number(c.value.toFixed(3))))).sort((a, b) => a - b);
+  const wlZs = Array.from(new Set((groups.waterlines || []).map((c) => Number(c.value.toFixed(3))))).sort((a, b) => a - b);
+  const buttYs = Array.from(new Set((groups.buttocks || []).map((c) => Number(c.value.toFixed(3))))).sort((a, b) => a - b);
+  const diagZs = Array.from(new Set((groups.diagonals || []).map((c) => Number(c.value.toFixed(3))))).sort((a, b) => a - b);
+
+  // Align Sheer & Half-Breadth horizontal x-axis while keeping strict 1:1 scale per view
+  const views = [
+    {
+      id: "body",
+      name: "横剖线 Body（左艉 / 右艏）",
+      meta: `±${halfB.toFixed(1)} m`,
+      box: { x: margin, y: margin, w: leftW, h: cssH - margin * 2 },
+      xr: [-halfB, halfB],
+      yr: [0, T],
+    },
+    {
+      id: "sheer",
+      name: "纵剖线 Sheer",
+      meta: `Lpp ${L.toFixed(1)} m`,
+      box: { x: margin + leftW + gap, y: margin, w: rightW, h: topH },
+      xr: [0, L],
+      yr: [0, T],
+    },
+    {
+      id: "half",
+      name: "半宽图 Half-Breadth（半船宽 0～B/2）",
+      meta: `B/2 ${halfB.toFixed(1)} m`,
+      box: { x: margin + leftW + gap, y: margin + topH + gap, w: rightW, h: botH },
+      xr: [0, L],
+      yr: [0, halfB],
+    },
+  ];
+
+  // Shared x-scale between Sheer and Half-Breadth when constrained by length
+  const padX = 14, padTop = 26, padBot = 12;
+  const rIw = Math.max(20, rightW - padX * 2);
+  const sheerScale = Math.min(rIw / L, Math.max(20, topH - padTop - padBot) / (T || 1));
+  const halfScale = Math.min(rIw / L, Math.max(20, botH - padTop - padBot) / (halfB || 1));
+  const sharedLongScale = Math.min(sheerScale, halfScale);
+
+  const activeDraft = state.draft ?? T;
+  const tSlope = Math.tan(((state.trim || 0) * Math.PI) / 180);
+  linesCam.boxes = [];
+
+  views.forEach((view) => {
+    const vc = linesCam.views[view.id];
+    const { x: bx, y: by, w: bw, h: bh } = view.box;
+    ctx.fillStyle = "#0e121a";
+    ctx.fillRect(bx, by, bw, bh);
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.08)";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
+
+    const iw = Math.max(20, bw - padX * 2);
+    const ih = Math.max(20, bh - padTop - padBot);
+    const [xlo, xhi] = view.xr;
+    const [ylo, yhi] = view.yr;
+    const spanX = xhi - xlo || 1;
+    const spanY = yhi - ylo || 1;
+    const baseScale = view.id === "body" ? Math.min(iw / spanX, ih / spanY) : sharedLongScale;
+    const scale = baseScale * vc.zoom;
+
+    const baseOx = bx + padX + (iw - spanX * baseScale) / 2;
+    const baseOy = by + padTop + (ih + spanY * baseScale) / 2;
+    const cxView = bx + bw / 2;
+    const cyView = by + padTop + ih / 2;
+    const sx = (vx) => cxView + (baseOx + (vx - xlo) * baseScale - cxView) * vc.zoom + vc.panX;
+    const sy = (vy) => cyView + (baseOy - (vy - ylo) * baseScale - cyView) * vc.zoom + vc.panY;
+
+    linesCam.boxes.push({ view, sx, sy, scale, bx, by, bw, bh, cxView, cyView });
+
+    // Inner clipped architectural CAD canvas
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(bx + 1, by + 22, bw - 2, bh - 23);
+    ctx.clip();
+
+    // Subtle CAD station/waterline/buttock plane gridlines
+    ctx.lineWidth = 0.8;
+    if (view.id === "body") {
+      // Waterline & buttock reference grid + 45 deg diagonal rays
+      ctx.strokeStyle = "rgba(52, 211, 153, 0.16)";
+      wlZs.forEach((wz) => {
+        ctx.beginPath();
+        ctx.moveTo(sx(-halfB), sy(wz));
+        ctx.lineTo(sx(halfB), sy(wz));
+        ctx.stroke();
+      });
+      ctx.strokeStyle = "rgba(251, 191, 36, 0.14)";
+      buttYs.forEach((byv) => {
+        for (const sign of [-1, 1]) {
+          ctx.beginPath();
+          ctx.moveTo(sx(sign * byv), sy(0));
+          ctx.lineTo(sx(sign * byv), sy(T));
+          ctx.stroke();
+        }
+      });
+      ctx.strokeStyle = "rgba(192, 132, 252, 0.22)";
+      diagZs.forEach((dz) => {
+        for (const sign of [-1, 1]) {
+          ctx.beginPath();
+          ctx.moveTo(sx(0), sy(dz));
+          ctx.lineTo(sx(sign * halfB), sy(dz - halfB));
+          ctx.stroke();
+        }
+      });
+
+      // Centerline & Baseline
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.22)";
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(sx(0), sy(0) + 4);
+      ctx.lineTo(sx(0), sy(T) - 6);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.moveTo(sx(-halfB), sy(0));
+      ctx.lineTo(sx(halfB), sy(0));
+      ctx.stroke();
+
+      // Aft stations on LEFT (-y), Fore stations on RIGHT (+y), Midship full
+      const epsMid = L * 0.002;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      (groups.stations || []).forEach((curve) => {
+        if (!curve.points || curve.points.length < 2) return;
+        const meanY = curveMeanY(curve);
+        const midDiff = curve.value - L / 2;
+        if (midDiff < -epsMid && meanY > 0.05) return; // aft body -> left (-y) only
+        if (midDiff > epsMid && meanY < -0.05) return; // fore body -> right (+y) only
+        const isMid = Math.abs(midDiff) <= epsMid;
+        ctx.strokeStyle = isMid ? "#e2e8f0" : LINE_COLORS.stations;
+        ctx.lineWidth = isMid ? 1.5 : 1.25;
+        const clampY = midDiff < -epsMid
+          ? (p) => Math.min(0, p[1])
+          : midDiff > epsMid
+            ? (p) => Math.max(0, p[1])
+            : (p) => p[1];
+        strokePolyline(ctx, curve.points, sx, sy, clampY, (p) => p[2]);
+      });
+
+      // Live draft indicator across body plan
+      const wy = sy(activeDraft);
+      ctx.strokeStyle = "#38bdf8";
+      ctx.lineWidth = 1.25;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.moveTo(sx(-halfB), wy);
+      ctx.lineTo(sx(halfB), wy);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    } else if (view.id === "sheer") {
+      // Station grid verticals aligned to hull length
+      ctx.strokeStyle = "rgba(96, 165, 250, 0.18)";
+      stationXs.forEach((stx) => {
+        const isMid = Math.abs(stx - L / 2) <= 0.5;
+        ctx.strokeStyle = isMid ? "rgba(226, 232, 240, 0.30)" : "rgba(96, 165, 250, 0.18)";
+        ctx.beginPath();
+        ctx.moveTo(sx(stx), sy(0));
+        ctx.lineTo(sx(stx), sy(T));
+        ctx.stroke();
+      });
+
+      // Baseline
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.22)";
+      ctx.beginPath();
+      ctx.moveTo(sx(0), sy(0));
+      ctx.lineTo(sx(L), sy(0));
+      ctx.stroke();
+
+      // Waterlines in Sheer (emerald)
+      ctx.strokeStyle = LINE_COLORS.waterlines;
+      ctx.lineWidth = 1.1;
+      (groups.waterlines || []).forEach((curve) => {
+        const half = halfBreadthRuns(curve.points, curve.closed);
+        half.forEach((run) => strokePolyline(ctx, run, sx, sy, (p) => p[0], (p) => p[2]));
+      });
+
+      // Buttocks in Sheer (amber curves - bow/stern profile shape!)
+      ctx.strokeStyle = LINE_COLORS.buttocks;
+      ctx.lineWidth = 1.4;
+      (groups.buttocks || []).forEach((curve) => {
+        if (curveMeanY(curve) < -0.05) return; // starboard/port coincide in (x, z)
+        strokePolyline(ctx, curve.points, sx, sy, (p) => p[0], (p) => p[2]);
+      });
+
+      // Live tilted waterplane line
+      const zAft = activeDraft + tSlope * (0 - L / 2);
+      const zFwd = activeDraft + tSlope * (L - L / 2);
+      ctx.strokeStyle = "#38bdf8";
+      ctx.lineWidth = 1.3;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.moveTo(sx(0), sy(zAft));
+      ctx.lineTo(sx(L), sy(zFwd));
+      ctx.stroke();
+      ctx.setLineDash([]);
+    } else if (view.id === "half") {
+      // Station verticals aligned pixel-for-pixel with Sheer above
+      stationXs.forEach((stx) => {
+        const isMid = Math.abs(stx - L / 2) <= 0.5;
+        ctx.strokeStyle = isMid ? "rgba(226, 232, 240, 0.30)" : "rgba(96, 165, 250, 0.18)";
+        ctx.beginPath();
+        ctx.moveTo(sx(stx), sy(0));
+        ctx.lineTo(sx(stx), sy(halfB));
+        ctx.stroke();
+      });
+
+      // Buttock horizontal guide lines (positive side only)
+      ctx.strokeStyle = "rgba(251, 191, 36, 0.18)";
+      buttYs.forEach((byv) => {
+        ctx.beginPath();
+        ctx.moveTo(sx(0), sy(byv));
+        ctx.lineTo(sx(L), sy(byv));
+        ctx.stroke();
+      });
+
+      // Centerline (y = 0) along bottom of half-breadth plan
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.28)";
+      ctx.setLineDash([6, 3]);
+      ctx.beginPath();
+      ctx.moveTo(sx(0), sy(0));
+      ctx.lineTo(sx(L), sy(0));
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Diagonals horizontal projection (dashed violet, subtle)
+      ctx.save();
+      ctx.strokeStyle = LINE_COLORS.diagonals;
+      ctx.globalAlpha = 0.65;
+      ctx.lineWidth = 1.05;
+      ctx.setLineDash([4, 3]);
+      (groups.diagonals || []).forEach((curve) => {
+        const half = halfBreadthRuns(curve.points, curve.closed);
+        half.forEach((run) => strokePolyline(ctx, run, sx, sy, (p) => p[0], (p) => p[1]));
+      });
+      ctx.restore();
+
+      // True Half-Breadth Waterlines (0..+B/2 ONLY)
+      ctx.strokeStyle = LINE_COLORS.waterlines;
+      ctx.lineWidth = 1.4;
+      (groups.waterlines || []).forEach((curve) => {
+        const half = halfBreadthRuns(curve.points, curve.closed);
+        half.forEach((run) => strokePolyline(ctx, run, sx, sy, (p) => p[0], (p) => p[1]));
+      });
+    }
+
+    // Hover crosshair inside active view
+    if (
+      linesCam.hoverX !== null &&
+      linesCam.hoverX >= bx &&
+      linesCam.hoverX <= bx + bw &&
+      linesCam.hoverY >= by + 22 &&
+      linesCam.hoverY <= by + bh
+    ) {
+      ctx.strokeStyle = "rgba(56, 189, 248, 0.35)";
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(linesCam.hoverX, by + 22);
+      ctx.lineTo(linesCam.hoverX, by + bh);
+      ctx.moveTo(bx, linesCam.hoverY);
+      ctx.lineTo(bx + bw, linesCam.hoverY);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    ctx.restore();
+
+    // Crisp un-clipped view labels at top corners (zoom indicator per-view)
+    ctx.fillStyle = "rgba(14, 18, 26, 0.88)";
+    ctx.fillRect(bx + 1, by + 1, bw - 2, 21);
+    ctx.font = '500 11.5px "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
+    ctx.fillStyle = "#cbd5e1";
+    ctx.fillText(view.name, bx + 10, by + 16);
+    ctx.font = '11px "Segoe UI", "Microsoft YaHei", sans-serif';
+    ctx.fillStyle = "#7f8da6";
+    const metaText = vc.zoom > 1.04 ? `${view.meta} · ${vc.zoom.toFixed(1)}×` : view.meta;
+    const metaW = ctx.measureText(metaText).width;
+    ctx.fillText(metaText, bx + bw - metaW - 10, by + 16);
+  });
+}
+
+function hitLineBox(px, py) {
+  return linesCam.boxes.find(
+    (b) => px >= b.bx && px <= b.bx + b.bw && py >= b.by && py <= b.by + b.bh
+  );
+}
+
+function updateLinesProbe(px, py) {
+  const probe = $("linesProbe");
+  if (!probe) return;
+  if (px === null || py === null) {
+    probe.textContent = "单图独立滚轮缩放 · 拖动平移 · 双击复位";
+    return;
+  }
+  const hit = linesCam.boxes.find(
+    (b) => px >= b.bx && px <= b.bx + b.bw && py >= b.by + 22 && py <= b.by + b.bh
+  );
+  if (!hit) {
+    probe.textContent = "单图独立滚轮缩放 · 拖动平移 · 双击复位";
+    return;
+  }
+  const [xlo, xhi] = hit.view.xr;
+  const [ylo, yhi] = hit.view.yr;
+  const sx0 = hit.sx(xlo), sx1 = hit.sx(xhi);
+  const sy0 = hit.sy(ylo), sy1 = hit.sy(yhi);
+  const vx = xlo + ((px - sx0) / (sx1 - sx0 || 1)) * (xhi - xlo);
+  const vy = ylo + ((py - sy0) / (sy1 - sy0 || 1)) * (yhi - ylo);
+  if (hit.view.id === "body") {
+    probe.textContent = `y = ${vx.toFixed(2)} m · z = ${vy.toFixed(2)} m`;
+  } else if (hit.view.id === "sheer") {
+    probe.textContent = `x = ${vx.toFixed(2)} m · z = ${vy.toFixed(2)} m`;
+  } else {
+    probe.textContent = `x = ${vx.toFixed(2)} m · 半宽 y = ${vy.toFixed(2)} m`;
+  }
+}
+
+function resetLinesView(onlyId) {
+  const targets = onlyId && linesCam.views[onlyId] ? [onlyId] : ["body", "sheer", "half"];
+  for (const id of targets) {
+    linesCam.views[id].zoom = 1.0;
+    linesCam.views[id].panX = 0;
+    linesCam.views[id].panY = 0;
+  }
+  if (state.linesGroups && state.snapshot) {
+    drawLines(state.linesGroups, state.snapshot);
+  }
+  updateLinesProbe(null, null);
+}
+
+function initLinesInteraction() {
+  const canvas = $("linesCanvas");
+  if (!canvas) return;
+  updateLinesProbe(null, null);
+
+  canvas.addEventListener("pointerdown", (e) => {
+    const rect = canvas.getBoundingClientRect();
+    const px = e.clientX - rect.left;
+    const py = e.clientY - rect.top;
+    const hit = hitLineBox(px, py);
+    if (!hit) return;
+    linesCam.drag = true;
+    linesCam.activeViewId = hit.view.id;
+    linesCam.pointerId = e.pointerId;
+    linesCam.lx = e.clientX;
+    linesCam.ly = e.clientY;
+    try {
+      canvas.setPointerCapture(e.pointerId);
+    } catch (_) {
+      // ignore if unsupported
+    }
+    canvas.classList.add("is-panning");
+  });
+
+  const stopLinesDrag = (e) => {
+    if (!linesCam.drag) return;
+    if (linesCam.pointerId !== null && e && e.pointerId !== undefined && e.pointerId !== linesCam.pointerId) {
+      return;
+    }
+    linesCam.drag = false;
+    linesCam.activeViewId = null;
+    linesCam.pointerId = null;
+    canvas.classList.remove("is-panning");
+  };
+
+  window.addEventListener("pointerup", stopLinesDrag);
+  window.addEventListener("pointercancel", stopLinesDrag);
+
+  window.addEventListener("pointermove", (e) => {
+    const rect = canvas.getBoundingClientRect();
+    const px = e.clientX - rect.left;
+    const py = e.clientY - rect.top;
+    if (linesCam.drag && linesCam.activeViewId) {
+      if (linesCam.pointerId !== null && e.pointerId !== linesCam.pointerId) return;
+      const dx = e.clientX - linesCam.lx;
+      const dy = e.clientY - linesCam.ly;
+      linesCam.lx = e.clientX;
+      linesCam.ly = e.clientY;
+      const vc = linesCam.views[linesCam.activeViewId];
+      if (vc) {
+        vc.panX += dx;
+        vc.panY += dy;
+      }
+      if (state.linesGroups && state.snapshot) {
+        drawLines(state.linesGroups, state.snapshot);
+      }
+      return;
+    }
+    if (px >= 0 && px <= rect.width && py >= 0 && py <= rect.height) {
+      linesCam.hoverX = px;
+      linesCam.hoverY = py;
+      updateLinesProbe(px, py);
+      if (state.linesGroups && state.snapshot) {
+        drawLines(state.linesGroups, state.snapshot);
+      }
+    } else if (linesCam.hoverX !== null) {
+      linesCam.hoverX = null;
+      linesCam.hoverY = null;
+      updateLinesProbe(null, null);
+      if (state.linesGroups && state.snapshot) {
+        drawLines(state.linesGroups, state.snapshot);
+      }
+    }
+  });
+
+  canvas.addEventListener(
+    "wheel",
+    (e) => {
+      e.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      const px = e.clientX - rect.left;
+      const py = e.clientY - rect.top;
+      const hit = hitLineBox(px, py);
+      if (!hit) return;
+      const vc = linesCam.views[hit.view.id];
+      const step = e.deltaMode === 1 ? e.deltaY * 28 : e.deltaY;
+      const factor = Math.exp(-step * 0.0018);
+      const oldZoom = vc.zoom;
+      const newZoom = Math.max(0.85, Math.min(16.0, oldZoom * factor));
+      const ratio = newZoom / oldZoom;
+      vc.panX = px - hit.cxView - (px - hit.cxView - vc.panX) * ratio;
+      vc.panY = py - hit.cyView - (py - hit.cyView - vc.panY) * ratio;
+      vc.zoom = newZoom;
+      if (state.linesGroups && state.snapshot) {
+        drawLines(state.linesGroups, state.snapshot);
+        updateLinesProbe(px, py);
+      }
+    },
+    { passive: false }
+  );
+
+  canvas.addEventListener("dblclick", (e) => {
+    const rect = canvas.getBoundingClientRect();
+    const hit = hitLineBox(e.clientX - rect.left, e.clientY - rect.top);
+    resetLinesView(hit ? hit.view.id : null);
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Right Inspector Tables & Teaching Card                             */
+function fmtCell(num, unit) {
+  return unit ? `${num}<span class="cell-unit">${unit}</span>` : num;
+}
+
+function renderHydro(doc) {
+  const h = doc.hydrostatics;
+  const rows = [
+    ["吃水 T", fmtCell(h.draft_m.toFixed(3), "m")],
+    ["排水体积 ∇", fmtCell(h.volume_m3.toFixed(2), "m³")],
+    ["方形系数 Cb", fmtCell(h.cb.toFixed(4), "")],
+    ["水线面面积 Aw", fmtCell(h.aw_m2.toFixed(2), "m²")],
+    ["浮心高 KB", fmtCell(h.kb_m.toFixed(3), "m")],
+    ["横稳心半径 BMT", fmtCell(h.bmt_m.toFixed(3), "m")],
+    ["纵稳心半径 BML", fmtCell(h.bml_m.toFixed(2), "m")],
+    ["每厘米吃水吨数 TPC", fmtCell(h.tpc.toFixed(3), "t/cm")],
+    ["浮心纵向 LCB", h.lcb_pct === null ? "—" : fmtCell(h.lcb_pct.toFixed(3), "%Lpp")],
+  ];
+  $("hydroTable").innerHTML = rows
+    .map((r) => `<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`)
+    .join("");
+}
+
+function renderTeaching(doc, title) {
+  const box = $("teachingBox");
+  const teaching = doc.teaching;
+  if (!teaching) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  $("teachingTitle").textContent = `教学注释（${title}）`;
+  $("teachingNotes").innerHTML = teaching.notes.map((n) => `<li>${n}</li>`).join("");
+  $("teachingSources").textContent = "出处：" + teaching.sources.join("；");
+}
+
+function renderTrim(doc) {
+  const b = doc.buoyancy;
+  const rows = [
+    ["排水体积 ∇", fmtCell(b.volume_m3.toFixed(2), "m³")],
+    ["浮心纵向 LCB", fmtCell(b.lcb_m.toFixed(3), "m（自艉垂线）")],
+    ["浮心高 VCB", fmtCell(b.vcb_m.toFixed(3), "m")],
+    ["双路径互差", fmtCell((b.volume_rel_diff * 100).toFixed(4), "%")],
+  ];
+  $("trimTable").innerHTML = rows
+    .map((r) => `<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`)
+    .join("");
+}
+
+/* ------------------------------------------------------------------ */
+/* Data lifecycle                                                     */
+async function refreshHull() {
+  if (!state.hullId) return;
+  const doc = await api(`/api/hull/${encodeURIComponent(state.hullId)}`);
+  state.snapshot = doc.snapshot;
+  state.mesh = doc.mesh;
+  const snap = doc.snapshot;
+  renderVesselDims(snap);
+  resetLinesView();
+
+  const slider = $("draftSlider");
+  slider.min = Math.round(snap.draft_m * 100);
+  slider.max = Math.round(snap.draft_m * 1000);
+  // open at a partial-load waterline (~62 % depth): both the topsides
+  // and the antifouling paint are visible - the full-depth tabulated
+  // top row would sink the hull to its deck edge
+  slider.value = Math.round(
+    Number(slider.min) + 0.62 * (Number(slider.max) - Number(slider.min)));
+  syncRangeTrack(slider);
+  state.draft = Number(slider.value) / 1000;
+  $("draftLabel").textContent = `${state.draft.toFixed(2)} m`;
+
+  const trimSlider = $("trimSlider");
+  trimSlider.value = 0;
+  syncRangeTrack(trimSlider);
+  state.trim = 0;
+  $("trimLabel").textContent = "0.0°";
+
+  updateHudAttitude();
+  showHull(doc.mesh, doc.snapshot);
+  await Promise.allSettled([refreshHydro(), refreshLines()]);
+}
+
+async function refreshHydro() {
+  if (!state.hullId) return;
+  if (state.hydroCtrl) state.hydroCtrl.abort();
+  const ctrl = new AbortController();
+  state.hydroCtrl = ctrl;
+  const draft = Number($("draftSlider").value) / 1000;
+  $("draftLabel").textContent = `${draft.toFixed(2)} m`;
+  const mode = $("modeTeaching").checked ? "teaching" : "engineering";
+  try {
+    const doc = await api(
+      `/api/hull/${encodeURIComponent(state.hullId)}/hydrostatics?draft=${draft}&mode=${mode}`,
+      ctrl.signal
+    );
+    state.draft = draft;
+    updateHudAttitude();
+    renderHydro(doc);
+    renderTeaching(doc, "正浮静水力");
+    await refreshTrim();
+  } catch (err) {
+    if (err.name !== "AbortError" && !err.isRefusal) throw err;
+  }
+}
+
+async function refreshTrim() {
+  if (!state.hullId || !state.snapshot) return;
+  if (state.trimCtrl) state.trimCtrl.abort();
+  const ctrl = new AbortController();
+  state.trimCtrl = ctrl;
+  const draft = Number($("draftSlider").value) / 1000;
+  const trim = Number($("trimSlider").value) / 10;
+  $("trimLabel").textContent = fmtTrim(trim);
+  state.trim = trim;
+  updateHudAttitude();
+  const mode = $("modeTeaching").checked ? "teaching" : "engineering";
+  const hint =
+    Math.abs(draft - state.snapshot.draft_m) < 0.05 && trim !== 0
+      ? "当前吃水正处于型值表最顶水线，先将吃水滑块往左调低一点，再调纵倾即可。"
+      : "";
+  try {
+    const doc = await api(
+      `/api/hull/${encodeURIComponent(state.hullId)}/attitude?draft=${draft}&trim=${trim}&mode=${mode}`,
+      ctrl.signal,
+      hint
+    );
+    renderTrim(doc);
+    renderTeaching(doc, "带纵倾浮态");
+    showWater(draft, trim);
+    if (state.linesGroups) drawLines(state.linesGroups, state.snapshot);
+  } catch (err) {
+    if (err.name !== "AbortError" && !err.isRefusal) throw err;
+  }
+}
+
+async function refreshLines() {
+  if (!state.hullId || !state.snapshot) return;
+  if (state.linesCtrl) state.linesCtrl.abort();
+  const ctrl = new AbortController();
+  state.linesCtrl = ctrl;
+  const s = state.snapshot;
+  const L = s.lpp_m;
+  const halfB = s.beam_m / 2;
+  const T = s.draft_m;
+  const mode = $("modeTeaching").checked ? "teaching" : "engineering";
+
+  // Standard Free!SHIP-density true-cut family: 19 stations, 8 waterlines, 6 buttocks, 2 diagonals
+  const stFracs = [0.005, 0.025, 0.05, 0.10, 0.15, 0.20, 0.25, 0.30, 0.40, 0.50, 0.60, 0.70, 0.75, 0.80, 0.85, 0.90, 0.95, 0.975, 0.995];
+  const wlFracs = [0.04, 0.15, 0.30, 0.45, 0.60, 0.75, 0.90, 0.995];
+  const btFracs = [0.08, 0.22, 0.38, 0.55, 0.72, 0.88];
+  const dgFracs = [0.35, 0.65];
+
+  const planes = [
+    ...stFracs.map((f) => `station@${(L * f).toFixed(3)}`),
+    ...wlFracs.map((f) => `waterline@${(T * f).toFixed(3)}`),
+    ...btFracs.map((f) => `buttock@${(halfB * f).toFixed(3)}`),
+    ...dgFracs.map((f) => `diagonal@${(T * f).toFixed(3)}@45`),
+  ].join(",");
+
+  try {
+    const doc = await api(
+      `/api/hull/${encodeURIComponent(state.hullId)}/lines?planes=${encodeURIComponent(planes)}&mirror=1&mode=${mode}`,
+      ctrl.signal
+    );
+    state.linesGroups = doc.groups;
+    drawLines(doc.groups, s);
+    showLines3d(doc.groups);
+    if (doc.teaching && $("teachingBox").hidden) renderTeaching(doc, "型线剖切");
+  } catch (err) {
+    if (err.name !== "AbortError" && !err.isRefusal) throw err;
+  }
+}
+
+async function refreshHullList(keep) {
+  const doc = await api("/api/hulls");
+  const select = $("hullSelect");
+  const current = keep && state.hullId ? state.hullId : doc.hull_ids[0] || "";
+  select.innerHTML = doc.hull_ids.length
+    ? doc.hull_ids.map((id) => `<option value="${id}">${id}</option>`).join("")
+    : `<option value="">（登记一条船后出现在这里）</option>`;
+  if (current && doc.hull_ids.includes(current)) select.value = current;
+  state.hullId = select.value || "";
+  if (state.hullId) {
+    await refreshHull();
+  } else {
+    state.snapshot = null;
+    state.linesGroups = null;
+    renderVesselDims(null);
+    $("hydroTable").innerHTML = "";
+    $("trimTable").innerHTML = "";
+    $("hudAttitude").textContent = "";
+    const canvas = $("linesCanvas");
+    canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Single-file 3D snapshot export (opens completely offline)          */
+async function exportSnapshot() {
+  if (!state.mesh) return;
+  const three = await (await fetch("/static/three.min.js")).text();
+  const meshJson = JSON.stringify(state.mesh);
+  const linesJson = JSON.stringify(state.linesGroups || {});
+  const draft = state.draft ?? state.snapshot.draft_m;
+  const trim = state.trim || 0;
+  const tSlope = Math.tan((trim * Math.PI) / 180);
+  const html = `<!DOCTYPE html><html lang="zh-CN"><head>
+<meta charset="utf-8"><title>OpenHull 3D 快照 - ${state.hullId}</title>
+<style>body{margin:0;background:#090b10;color:#eef2f8;font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;overflow:hidden}
+#tag{position:fixed;left:14px;top:12px;padding:6px 12px;background:rgba(17,20,28,.82);border:1px solid rgba(255,255,255,.12);border-radius:6px;font-size:12.5px;font-variant-numeric:tabular-nums}</style></head><body>
+<div id="tag">OpenHull 单文件快照 · 船号 ${state.hullId} · 吃水 ${draft.toFixed(2)} m · 纵倾 ${fmtTrim(trim)} · 左键旋转 / 右键平移 / 滚轮缩放</div>
+<canvas id="c" style="width:100vw;height:100vh;display:block;touch-action:none"></canvas>
+<script>${three}<\/script>
+<script>
+const MESH = ${meshJson};
+const LINES = ${linesJson};
+const canvas = document.getElementById("c");
+const renderer = new THREE.WebGLRenderer({canvas, antialias:true});
+renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.04;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+const resize = () => { renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix(); };
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x090b10);
+try {
+  const pm = new THREE.PMREMGenerator(renderer); pm.compileEquirectangularShader();
+  const es = new THREE.Scene(); es.background = new THREE.Color(0x090d16);
+  const tb = new THREE.Mesh(new THREE.PlaneGeometry(34,5), new THREE.MeshBasicMaterial({color:0xe2e8f0,side:THREE.DoubleSide}));
+  tb.position.set(0,14,4); tb.lookAt(0,0,0); es.add(tb);
+  const sb = new THREE.Mesh(new THREE.PlaneGeometry(30,5), new THREE.MeshBasicMaterial({color:0x7dd3fc,side:THREE.DoubleSide}));
+  sb.position.set(-16,-6,6); sb.lookAt(0,0,0); es.add(sb);
+  scene.environment = pm.fromScene(es, 0.04).texture; pm.dispose();
+} catch(_) {}
+const camera = new THREE.PerspectiveCamera(42, innerWidth/innerHeight, 0.5, 30000);
+camera.up = new THREE.Vector3(0,0,1);
+addEventListener("resize", resize); resize();
+const xs = MESH.vertices.map(v=>v[0]), ys = MESH.vertices.map(v=>v[1]), zs = MESH.vertices.map(v=>v[2]);
+let cx=(Math.min(...xs)+Math.max(...xs))/2, cy=(Math.min(...ys)+Math.max(...ys))/2, cz=(Math.min(...zs)+Math.max(...zs))/2;
+const span=Math.max(Math.max(...xs)-Math.min(...xs),Math.max(...ys)-Math.min(...ys),10);
+scene.add(new THREE.HemisphereLight(0xcbe0ff, 0x0b111c, 0.42));
+const sun = new THREE.DirectionalLight(0xfff7ed, 1.18);
+sun.position.set(cx+span*0.56, cy-span*0.72, cz+span*0.44);
+sun.target.position.set(cx,cy,cz); sun.castShadow=true; sun.shadow.mapSize.set(2048,2048);
+const sr = span*0.72; sun.shadow.camera.left=-sr; sun.shadow.camera.right=sr; sun.shadow.camera.top=sr; sun.shadow.camera.bottom=-sr;
+sun.shadow.camera.near=span*0.1; sun.shadow.camera.far=span*3.5; sun.shadow.bias=-0.0003;
+scene.add(sun); scene.add(sun.target);
+const fill = new THREE.DirectionalLight(0x93c5fd, 0.34); fill.position.set(cx-span*0.65, cy+span*0.70, cz+span*0.36); scene.add(fill);
+const rim = new THREE.DirectionalLight(0x38bdf8, 0.48); rim.position.set(cx-span*0.4, cy+span*0.9, cz-span*0.15); scene.add(rim);
+const posA = new THREE.Float32BufferAttribute(MESH.vertices.flatMap(v=>v), 3);
+const fg = MESH.face_groups;
+const shF = []; const clF = [];
+if (fg && (fg.skin || fg.mirror)) {
+  if (fg.skin) for (let i=fg.skin[0];i<fg.skin[1];i++) shF.push(MESH.faces[i]);
+  if (fg.mirror) for (let i=fg.mirror[0];i<fg.mirror[1];i++) shF.push(MESH.faces[i]);
+  for (const k of ["transom","stem","baseline"]) if (fg[k]) for (let i=fg[k][0];i<fg[k][1];i++) clF.push(MESH.faces[i]);
+} else { for (const f of MESH.faces) shF.push(f); }
+const mkG = (fl, flip) => { const gg = new THREE.BufferGeometry(); gg.setAttribute("position", posA); gg.setIndex(fl.flatMap(f=>flip?[f[0],f[2],f[1]]:[f[0],f[1],f[2]])); gg.computeVertexNormals(); return gg; };
+const outMat = new THREE.MeshPhysicalMaterial({color:0x8ea6bf,metalness:0.28,roughness:0.32,clearcoat:0.32,clearcoatRoughness:0.24,envMapIntensity:1.05,side:THREE.FrontSide,polygonOffset:true,polygonOffsetFactor:2,polygonOffsetUnits:2});
+const inMat = new THREE.MeshStandardMaterial({color:0x3b4454,metalness:0.08,roughness:0.78,envMapIntensity:0.35,side:THREE.FrontSide,polygonOffset:true,polygonOffsetFactor:2,polygonOffsetUnits:2});
+const shOutG = mkG(shF, false);
+const mOut = new THREE.Mesh(shOutG, outMat); mOut.castShadow=true; mOut.receiveShadow=true; scene.add(mOut);
+const mIn = new THREE.Mesh(mkG(shF, true), inMat); mIn.castShadow=true; mIn.receiveShadow=true; scene.add(mIn);
+if (clF.length) {
+  const cMat = new THREE.MeshStandardMaterial({color:0x6f859d,metalness:0.20,roughness:0.48,envMapIntensity:0.85,side:THREE.FrontSide,polygonOffset:true,polygonOffsetFactor:2,polygonOffsetUnits:2});
+  const cmOut = new THREE.Mesh(mkG(clF,false), cMat); cmOut.castShadow=true; cmOut.receiveShadow=true; scene.add(cmOut);
+  const cmIn = new THREE.Mesh(mkG(clF,true), inMat); cmIn.castShadow=true; cmIn.receiveShadow=true; scene.add(cmIn);
+}
+scene.add(new THREE.LineSegments(new THREE.EdgesGeometry(shOutG, 32), new THREE.LineBasicMaterial({color:0xe2e8f0,transparent:true,opacity:0.42})));
+const lmats = {stations:new THREE.LineBasicMaterial({color:0x60a5fa,transparent:true,opacity:.78}),waterlines:new THREE.LineBasicMaterial({color:0x34d399,transparent:true,opacity:.85}),buttocks:new THREE.LineBasicMaterial({color:0xfbbf24,transparent:true,opacity:.76}),diagonals:new THREE.LineBasicMaterial({color:0xc084fc,transparent:true,opacity:.68})};
+for (const k of ["stations","waterlines","buttocks","diagonals"]) {
+  for (const c of (LINES[k]||[])) {
+    if (!c.points||c.points.length<2) continue;
+    const lg = new THREE.BufferGeometry();
+    lg.setAttribute("position", new THREE.Float32BufferAttribute(c.points.flatMap(p=>p), 3));
+    scene.add(c.closed ? new THREE.LineLoop(lg, lmats[k]) : new THREE.Line(lg, lmats[k]));
+  }
+}
+const flZ = Math.min(0, Math.min(...zs));
+const grid = new THREE.GridHelper(span*1.45, 24, 0x20293b, 0x131823);
+grid.rotation.x = Math.PI/2; grid.position.set(cx, 0, flZ); scene.add(grid);
+const sfl = new THREE.Mesh(new THREE.PlaneGeometry(span*1.45,span*1.45), new THREE.ShadowMaterial({opacity:0.48}));
+sfl.position.set(cx,0,flZ+0.02); sfl.receiveShadow=true; scene.add(sfl);
+let yaw=-0.78, pitch=0.28, dist=span*1.32, mode=null, lx=0, ly=0;
+canvas.addEventListener("contextmenu",e=>e.preventDefault());
+canvas.addEventListener("pointerdown",e=>{mode=(e.button===2||e.button===1||e.shiftKey)?"pan":"orbit";lx=e.clientX;ly=e.clientY;try{canvas.setPointerCapture(e.pointerId);}catch(_){}});
+addEventListener("pointerup",()=>mode=null);
+addEventListener("pointermove",e=>{if(!mode)return;const dx=e.clientX-lx,dy=e.clientY-ly;lx=e.clientX;ly=e.clientY;
+  if(mode==="orbit"){yaw-=dx*0.0075;pitch=Math.max(-1.45,Math.min(1.54,pitch+dy*0.0065));}
+  else{camera.updateMatrixWorld();const rt=new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld,0).normalize();const up=new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld,1).normalize();const s=dist*0.0016;cx+=(-rt.x*dx+up.x*dy)*s;cy+=(-rt.y*dx+up.y*dy)*s;cz+=(-rt.z*dx+up.z*dy)*s;}});
+canvas.addEventListener("wheel",e=>{const st=e.deltaMode===1?e.deltaY*28:e.deltaY;dist=Math.max(2,Math.min(span*6,dist*Math.exp(st*0.0016)));e.preventDefault();},{passive:false});
+const pg = new THREE.PlaneGeometry(span*1.14, span*0.42);
+const water = new THREE.Mesh(pg, new THREE.MeshBasicMaterial({color:0x38bdf8,transparent:true,opacity:0.12,side:THREE.DoubleSide,depthWrite:false}));
+const wframe = new THREE.LineSegments(new THREE.EdgesGeometry(pg), new THREE.LineBasicMaterial({color:0x38bdf8,transparent:true,opacity:0.52}));
+const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0,0,1), new THREE.Vector3(${(-tSlope).toFixed(8)},0,1).normalize());
+water.quaternion.copy(q); water.position.set(cx,0,${draft.toFixed(3)});
+wframe.quaternion.copy(q); wframe.position.set(cx,0,${draft.toFixed(3)});
+scene.add(water); scene.add(wframe);
+(function tick(){requestAnimationFrame(tick);
+  const r=Math.max(dist,1);
+  camera.position.set(cx+r*Math.cos(pitch)*Math.cos(yaw),cy+r*Math.cos(pitch)*Math.sin(yaw),cz+r*Math.sin(pitch));
+  camera.lookAt(cx,cy,cz); renderer.render(scene,camera);})();
+<\/script></body></html>`;
+  const blob = new Blob([html], { type: "text/html" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `openhull_3d_${state.hullId}.html`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+/* ------------------------------------------------------------------ */
+/* Live sync & debounced slider handlers                              */
+function initLiveSync() {
+  const source = new EventSource("/events");
+  source.onmessage = () => refreshHullList(true);
+}
+
+function scheduleDraft() {
+  if (!state.hullId) return;
+  const slider = $("draftSlider");
+  syncRangeTrack(slider);
+  const draft = Number(slider.value) / 1000;
+  $("draftLabel").textContent = `${draft.toFixed(2)} m`;
+  state.draft = draft;
+  updateHudAttitude();
+  showWater(draft, state.trim);
+  if (state.linesGroups && state.snapshot) drawLines(state.linesGroups, state.snapshot);
+  clearTimeout(state.draftTimer);
+  state.draftTimer = setTimeout(() => refreshHydro(), 80);
+}
+
+function scheduleTrim() {
+  if (!state.hullId || !state.snapshot) return;
+  const slider = $("trimSlider");
+  syncRangeTrack(slider);
+  const draft = Number($("draftSlider").value) / 1000;
+  const trim = Number(slider.value) / 10;
+  $("trimLabel").textContent = fmtTrim(trim);
+  state.trim = trim;
+  updateHudAttitude();
+  showWater(draft, trim);
+  if (state.linesGroups) drawLines(state.linesGroups, state.snapshot);
+  clearTimeout(state.trimTimer);
+  state.trimTimer = setTimeout(() => refreshTrim(), 80);
+}
+
+async function init() {
+  init3d();
+  initLinesInteraction();
+  syncRangeTrack($("draftSlider"));
+  syncRangeTrack($("trimSlider"));
+
+  if (typeof ResizeObserver === "function") {
+    new ResizeObserver(() => {
+      if (state.linesGroups && state.snapshot) {
+        drawLines(state.linesGroups, state.snapshot);
+      }
+    }).observe($("linesCanvas").parentElement);
+  }
+  window.addEventListener("resize", () => {
+    if (state.linesGroups && state.snapshot) drawLines(state.linesGroups, state.snapshot);
+  });
+
+  document.querySelectorAll(".tool-btn[data-tool]").forEach((btn) => {
+    btn.addEventListener("click", () => setPointerTool(btn.dataset.tool));
+  });
+
+  document.querySelectorAll(".view-btn[data-cam]").forEach((btn) => {
+    btn.addEventListener("click", () => applyCamPreset(btn.dataset.cam));
+  });
+
+  $("reset3dBtn").addEventListener("click", () => applyCamPreset("iso"));
+  $("resetLinesBtn").addEventListener("click", resetLinesView);
+
+  $("surfaceLinesBtn").addEventListener("click", () => {
+    state.showSurfaceLines = !state.showSurfaceLines;
+    const btn = $("surfaceLinesBtn");
+    btn.setAttribute("aria-pressed", String(state.showSurfaceLines));
+    btn.classList.toggle("is-active", state.showSurfaceLines);
+    if (state.lines3dGroup) state.lines3dGroup.visible = state.showSurfaceLines;
+  });
+
+  $("deckBtn").addEventListener("click", () => {
+    state.showDeck = !state.showDeck;
+    const btn = $("deckBtn");
+    btn.setAttribute("aria-pressed", String(state.showDeck));
+    btn.classList.toggle("is-active", state.showDeck);
+    updateHullSurfaceStyle();
+  });
+
+  $("xrayBtn").addEventListener("click", () => {
+    state.xrayHull = !state.xrayHull;
+    const btn = $("xrayBtn");
+    btn.setAttribute("aria-pressed", String(state.xrayHull));
+    btn.classList.toggle("is-active", state.xrayHull);
+    updateHullSurfaceStyle();
+  });
+
+  $("wireframeBtn").addEventListener("click", () => {
+    state.showWireframe = !state.showWireframe;
+    const btn = $("wireframeBtn");
+    btn.setAttribute("aria-pressed", String(state.showWireframe));
+    btn.classList.toggle("is-active", state.showWireframe);
+    if (state.hullWire) state.hullWire.visible = state.showWireframe;
+  });
+
+  $("hullSelect").addEventListener("change", async () => {
+    state.hullId = $("hullSelect").value;
+    clearError();
+    await refreshHull();
+  });
+  $("draftSlider").addEventListener("input", scheduleDraft);
+  $("trimSlider").addEventListener("input", scheduleTrim);
+  $("modeTeaching").addEventListener("change", () => {
+    refreshHydro();
+    refreshLines();
+  });
+  $("snapshotBtn").addEventListener("click", exportSnapshot);
+
+  await refreshHullList(false);
+  initLiveSync();
+}
+
+init();

@@ -2,6 +2,9 @@
 
     openhull run examples/taskbook_bulk_carrier.yaml
     openhull run examples/taskbook_bulk_carrier.yaml --csv > table.csv
+    openhull hull-register examples/data/parent_hull_offsets.csv \
+        --hull-id s60 --lpp 280 --beam 45 --draft 16.5
+    openhull hull-attitude s60 --draft 8 --trim 1.5 --mode teaching
     openhull --version
 
 The ``run`` command executes the design chain end to end: weight-buoyancy
@@ -39,13 +42,33 @@ import yaml
 
 from .freeboard import minimum_freeboard
 from .geometry import (
+    OffsetsTable,
     PARENT_HULL_ALGORITHMS,
     ParentHullSpec,
     jbc_parent_offsets,  # noqa: F401  (1.x fitted parent, kept for the
     #   validation tests; the run chain builds hulls via the registry)
+    load_offsets_csv,
+    load_parent_offsets,
     parent_hull_defaults_applied,
 )
 from .hydrostatics import hydrostatic_draft_rows, hydrostatics_table
+from .attitude import (
+    Attitude,
+    buoyancy_at_attitude,
+    waterline_at_attitude,
+    waterplane_properties,
+)
+from .iges import save_skin_iges
+from .intersections import (
+    curves_for_drawing,
+    cut_all,
+    parse_plane_spec,
+    skin_mesh,
+)
+from .drawing import save_lines_plan_dxf
+from .surface import fit_offsets_surface, raw_offsets_for_drawing
+from .teaching import TEACHING_NOTES
+from .workspace import Workspace
 from .optimize import (
     ScanConfig,
     SweepGrid,
@@ -1394,6 +1417,207 @@ def _print_csv(summary: dict) -> None:
     sys.stdout.buffer.flush()
 
 
+# ---------------------------------------------------------------------------
+# Stage 1 (blueprint 2026-11-27): shared workspace ledger + handle-based
+# hull tools.  Infrastructure only - the snapshot figures reuse the
+# whitelisted hydrostatics chain and every computation reuses whitelisted
+# modules, so AGENTS.md section 5 gains nothing.  Contracts:
+# ARCHITECTURE.md section 3.2 (handles, compact payloads - raw point
+# arrays only ever land in FILES, never in the stdout JSON).
+# ---------------------------------------------------------------------------
+
+_WORKSPACE_NOTE = (
+    "handles persist only inside --workspace PATH; pass the same path "
+    "on every command or the ledger will not carry them across calls")
+
+#: teaching-mode annotations (mode="teaching"): plain-language notes for
+#: beginners plus the governing whitelist sources - engineering mode
+#: (the default) never emits this block, keeping its JSON contract stable
+_TEACHING_NOTES = TEACHING_NOTES  # shared with the local GUI (Stage 1.3)
+
+
+_PACKAGED_PARENTS = {
+    "series60_digitised": load_parent_offsets,
+    "jbc_analytic": jbc_parent_offsets,
+}
+
+
+def _resolve_parent(name: str) -> OffsetsTable:
+    """A packaged parent at its registry-declared anchors.
+
+    The builders own the declared defaults (the Series 60 digitisation
+    scales; the JBC Cb 0.8580 / Cm 0.9981 / LCB anchor set) - reading
+    them from the builders keeps the coefficients as registry data
+    instead of duplicating numbers here."""
+    builder = _PACKAGED_PARENTS.get(name)
+    if builder is None:
+        raise SpecValidationError(
+            "parent", name,
+            "one of: " + ", ".join(sorted(PARENT_HULL_ALGORITHMS)),
+            "the parent registry resolves whitelisted sources only; "
+            "an unknown name cannot build a hull.")
+    return builder()
+
+
+def _run_hull_register(args) -> int:
+    """hull-register: put a hull under a handle in the shared ledger."""
+    if args.parent and args.csv:
+        raise RuntimeError(
+            "--parent and a CSV source are mutually exclusive; pick one")
+    if not args.parent and not args.csv:
+        raise RuntimeError(
+            "give an offsets CSV (with --lpp/--beam/--draft) or "
+            "--parent NAME")
+    if args.csv:
+        missing = [k for k, v in (("lpp", args.lpp), ("beam", args.beam),
+                                  ("draft", args.draft)) if v is None]
+        if missing:
+            raise RuntimeError(
+                "a CSV source needs --" + "/--".join(missing) +
+                " (the raw table carries no moulded scales)")
+        table = load_offsets_csv(args.csv, lpp=args.lpp, beam=args.beam,
+                                 draft=args.draft)
+    else:
+        table = _resolve_parent(args.parent)
+    ws = (Workspace.load(args.workspace)
+          if Path(args.workspace).is_file() else Workspace())
+    snap = ws.register_hull(table, args.hull_id, label=args.label)
+    target = ws.save(args.workspace)
+    print(json.dumps({
+        "ok": True,
+        "snapshot": snap.to_dict(),
+        "workspace": str(target),
+        "hull_ids": list(ws.hull_ids()),
+        "mode": "engineering",
+        "note": _WORKSPACE_NOTE,
+    }, ensure_ascii=False, indent=2))
+    print(f"workspace ledger -> {target}", file=sys.stderr)
+    return 0
+
+
+def _run_hull_lines(args) -> int:
+    """hull-lines: true plane-surface curves for a registered hull."""
+    ws = Workspace.load(args.workspace)
+    snap = ws.hull(args.hull_id)
+    table = ws.table(args.hull_id)
+    planes = parse_plane_spec(args.planes, table)
+    mesh = skin_mesh(fit_offsets_surface(table))
+    curves = cut_all(mesh, planes, mirror=args.mirror)
+    counts: dict = {}
+    for curve in curves:
+        counts[curve.kind] = counts.get(curve.kind, 0) + 1
+    doc = {
+        "ok": True,
+        "hull_id": args.hull_id,
+        "hull": {"lpp_m": snap.lpp_m, "beam_m": snap.beam_m},
+        "mirror": bool(args.mirror),
+        "counts": counts,
+        "curves": [{
+            "kind": c.kind, "value": float(c.value), "label": c.label,
+            "closed": bool(c.closed), "on_bottom": bool(c.on_bottom),
+            "n_points": int(c.points.shape[0]),
+            "length_m": float(c.length_m),
+        } for c in curves],
+        "mode": args.mode,
+    }
+    if args.mode == "teaching":
+        doc["teaching"] = _TEACHING_NOTES["hull-lines"]
+    if args.out:
+        target = Path(args.out)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        payload = {"schema": "openhull-curves-v1", "hull_id": args.hull_id,
+                   "groups": curves_for_drawing(curves)}
+        target.write_text(json.dumps(payload, ensure_ascii=False),
+                          encoding="utf-8")
+        doc["curve_file"] = str(target)
+        print(f"curve points -> {target}", file=sys.stderr)
+    if args.dxf:
+        raw = raw_offsets_for_drawing(table, snap.draft_m)
+        dxf_path = save_lines_plan_dxf(raw, args.dxf, curves=curves)
+        doc["dxf"] = dxf_path
+        print(f"lines-plan DXF -> {dxf_path}", file=sys.stderr)
+    print(json.dumps(doc, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _run_hull_attitude(args) -> int:
+    """hull-attitude: trimmed waterplane + two-path buoyancy."""
+    ws = Workspace.load(args.workspace)
+    snap = ws.hull(args.hull_id)
+    table = ws.table(args.hull_id)
+    att = Attitude(draft_mid_m=args.draft, trim_deg=args.trim)
+    x_mid = float(table.lpp) / 2.0
+    # 200x80 mesh: the b2 cross-check at this calibre measured a worst
+    # dual-path difference of 1.24e-4 (gate 1e-3, VALIDATION Stage 0) -
+    # the calibre travels inside the JSON so the number is never mute
+    mesh = skin_mesh(fit_offsets_surface(table), nu=200, nv=80)
+    buoy = buoyancy_at_attitude(mesh, att, x_mid_m=x_mid)
+    loop = waterline_at_attitude(mesh, att, x_mid_m=x_mid)
+    waterplane = waterplane_properties(loop)
+    doc = {
+        "ok": True,
+        "hull_id": args.hull_id,
+        "hull": {"lpp_m": snap.lpp_m, "beam_m": snap.beam_m},
+        "attitude": {"draft_mid_m": float(args.draft),
+                     "trim_deg": float(args.trim)},
+        "mesh": {"nu": 200, "nv": 80},
+        "buoyancy": buoy.to_dict(),
+        "waterplane": waterplane.to_dict(),
+        "mode": args.mode,
+    }
+    if args.mode == "teaching":
+        doc["teaching"] = _TEACHING_NOTES["hull-attitude"]
+    print(json.dumps(doc, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _run_hull_iges(args) -> int:
+    """hull-iges: export the registered hull's fitted skin as IGES."""
+    ws = Workspace.load(args.workspace)
+    ws.hull(args.hull_id)          # unknown handles refuse first
+    table = ws.table(args.hull_id)
+    skin = fit_offsets_surface(table)
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    save_skin_iges(skin, str(out))
+    print(json.dumps({
+        "ok": True,
+        "hull_id": args.hull_id,
+        "iges": str(out),
+        "bytes": out.stat().st_size,
+        "surfaces": 1,
+        "mode": "engineering",
+    }, ensure_ascii=False, indent=2))
+    print(f"IGES -> {out}", file=sys.stderr)
+    return 0
+
+
+def _run_gui(args) -> int:
+    """gui: the local offline workbench - a thin view over the ledger.
+
+    The server binds loopback only, serves vendored assets (no CDN, no
+    external requests - air-gapped shipyards/university labs), and
+    watches the ledger file: MCP/CLI mutations refresh the ship on
+    screen live (Stage 1, g1/g2 anchors)."""
+    import webbrowser
+
+    from .gui_server import GuiServer
+    server = GuiServer(workspace=args.workspace, port=args.port)
+    url = server.url()
+    print(f"OpenHull 本地工作台 -> {url}")
+    print(f"工作区台账: {args.workspace}"
+          f"（AI/命令行改动会实时刷新；Ctrl+C 退出）")
+    if not args.no_browser:
+        webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.shutdown()
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="openhull",
@@ -1498,6 +1722,110 @@ def main(argv: list[str] | None = None) -> int:
         "--json", action="store_true",
         help="print the RAO result as JSON",
     )
+
+    # ---- Stage 1: shared workspace ledger + handle-based hull tools ----
+    hull_register = sub.add_parser(
+        "hull-register",
+        help="register a hull under a hull_id handle in the shared "
+             "workspace ledger (Stage 1)",
+    )
+    hull_register.add_argument(
+        "csv", nargs="?", default=None,
+        help="offsets CSV (needs --lpp/--beam/--draft); or use --parent")
+    hull_register.add_argument(
+        "--hull-id", required=True,
+        help="the handle that MCP/CLI/GUI will address the ship by")
+    hull_register.add_argument(
+        "--parent", default=None,
+        help="register a packaged parent instead of a CSV: one of "
+             + ", ".join(sorted(PARENT_HULL_ALGORITHMS)))
+    hull_register.add_argument(
+        "--label", default="",
+        help="human-readable label (defaults to the handle)")
+    hull_register.add_argument("--lpp", type=float, default=None,
+                               help="moulded Lpp in m (CSV source)")
+    hull_register.add_argument("--beam", type=float, default=None,
+                               help="moulded B in m (CSV source)")
+    hull_register.add_argument("--draft", type=float, default=None,
+                               help="design/top draft in m (CSV source)")
+    hull_register.add_argument(
+        "--workspace", default=".openhull_workspace.json",
+        help="ledger file (default ./.openhull_workspace.json)")
+
+    hull_lines = sub.add_parser(
+        "hull-lines",
+        help="cut true plane-surface lines-plan curves for a registered "
+             "hull (Stage 1)",
+    )
+    hull_lines.add_argument("hull_id", help="handle from hull-register")
+    hull_lines.add_argument(
+        "--planes", required=True,
+        help="comma-separated kind@value tokens: station/waterline/"
+             "buttock take one value, diagonal takes "
+             "diagonal@height@angle_deg (e.g. 'waterline@8,station@140, "
+             "diagonal@2@45')")
+    hull_lines.add_argument(
+        "--workspace", default=".openhull_workspace.json")
+    hull_lines.add_argument(
+        "--mirror", action="store_true",
+        help="also cut the y->-y side and merge the halves")
+    hull_lines.add_argument(
+        "--out", default=None, metavar="JSON_PATH",
+        help="write the full curve points to a JSON file (the stdout "
+             "JSON stays compact - no vertex arrays)")
+    hull_lines.add_argument(
+        "--dxf", default=None, metavar="DXF_PATH",
+        help="also export the layered lines-plan DXF carrying the curves")
+    hull_lines.add_argument(
+        "--mode", choices=("engineering", "teaching"),
+        default="engineering",
+        help="teaching attaches plain-language notes and sources to the "
+             "JSON; engineering (default) keeps the compact contract")
+
+    hull_attitude = sub.add_parser(
+        "hull-attitude",
+        help="trimmed-waterplane waterplane particulars and two-path "
+             "buoyancy for a registered hull (Stage 1)",
+    )
+    hull_attitude.add_argument("hull_id", help="handle from hull-register")
+    hull_attitude.add_argument(
+        "--draft", type=float, required=True,
+        help="midship draft T in m (within the tabulated span)")
+    hull_attitude.add_argument(
+        "--trim", type=float, default=0.0,
+        help="trim in deg, >0 = bow down, |trim| <= 3 (default 0)")
+    hull_attitude.add_argument(
+        "--workspace", default=".openhull_workspace.json")
+    hull_attitude.add_argument(
+        "--mode", choices=("engineering", "teaching"),
+        default="engineering",
+        help="teaching attaches plain-language notes and sources")
+
+    hull_iges = sub.add_parser(
+        "hull-iges",
+        help="export a registered hull's fitted skin as IGES entity 128 "
+             "(Stage 1)",
+    )
+    hull_iges.add_argument("hull_id", help="handle from hull-register")
+    hull_iges.add_argument("--out", required=True, metavar="IGES_PATH")
+    hull_iges.add_argument(
+        "--workspace", default=".openhull_workspace.json")
+
+    gui = sub.add_parser(
+        "gui",
+        help="launch the local offline 3D workbench (Stage 1; "
+             "loopback only, no external requests)")
+    gui.add_argument(
+        "--workspace", default=".openhull_workspace.json",
+        help="ledger file to watch and serve (same file the MCP/CLI "
+             "tools write - changes refresh the view live)")
+    gui.add_argument(
+        "--port", type=int, default=8760,
+        help="loopback port (default 8760)")
+    gui.add_argument(
+        "--no-browser", action="store_true",
+        help="do not auto-open the browser")
+
     args = parser.parse_args(argv)
 
     try:
@@ -1542,6 +1870,16 @@ def main(argv: list[str] | None = None) -> int:
             return _run_check(args)
         elif args.command == "rao":
             _run_rao(args)
+        elif args.command == "hull-register":
+            return _run_hull_register(args)
+        elif args.command == "hull-lines":
+            return _run_hull_lines(args)
+        elif args.command == "hull-attitude":
+            return _run_hull_attitude(args)
+        elif args.command == "hull-iges":
+            return _run_hull_iges(args)
+        elif args.command == "gui":
+            return _run_gui(args)
     except SpecValidationError as error:
         print(f"error: {error}", file=sys.stderr)
         return 2

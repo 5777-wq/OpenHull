@@ -7,9 +7,11 @@ MCP（Model Context Protocol，模型上下文协议）是 AI 编程工具之间
 MCP，就能调用同一个服务器暴露的工具，不需要各自改造。
 
 OpenHull 从 v1.7.0 起内置一个 MCP 服务器（`openhull-mcp`）。它**只做
-包装、不碰数值内核**——每个工具调用都是在子进程里跑一次经过全量测试
-的 `openhull` 命令行，再原样返回其 JSON 输出契约。项目章程
-（AGENTS.md §8）早已把这定为面向智能体的正式调用路径。
+包装、不碰数值内核**——当前版本每个工具调用都是在子进程里跑一次经过
+全量测试的 `openhull` 命令行，再原样返回其 JSON 输出契约。项目宪法
+（AGENTS.md §7–§8）把 MCP 定为面向 AI 的第一驱动接口；OpenHull 2.0 的
+Workspace 句柄、`teaching`/`engineering` 双模式及本地 GUI 热同步规范详见
+**[AI 与 MCP 协议契约（2.0 规范）](mcp-contract.md)**。
 
 所有纪律原样生效：公式白名单溯源、拒绝式守卫（不适用域明确拒绝并给
 出理由，绝不硬算）、"工具报告，工程师拍板"。
@@ -20,14 +22,14 @@ OpenHull 从 v1.7.0 起内置一个 MCP 服务器（`openhull-mcp`）。它**只
 
 ```bash
 # 方式一：uv tool（推荐，自动管理环境）
-uv tool install "git+https://github.com/5777-wq/OpenHull@v1.7.0" --extra mcp
+uv tool install "git+https://github.com/5777-wq/OpenHull@v1.11.0" --extra mcp
 
 # 方式二：pip
-pip install "openhull[mcp] @ git+https://github.com/5777-wq/OpenHull@v1.7.0"
+pip install "openhull[mcp] @ git+https://github.com/5777-wq/OpenHull@v1.11.0"
 ```
 
 装完验证：`where openhull-mcp`（Windows）或 `which openhull-mcp`
-（Linux/macOS）能找到命令即可；`openhull --version` 显示 1.7.0。
+（Linux/macOS）能找到命令即可；`openhull --version` 显示 1.11.0。
 （`openhull-mcp` 本身没有 `--help`——它启动后直接进入 stdio 服务，
 由 harness 负责拉起。）
 
@@ -100,9 +102,24 @@ Claude Desktop 相同的 JSON（字段名以该 harness 文档为准；stdio +
 | `openhull_run` | 完整设计链：主尺度→重量→静水力→IS Code 稳性→阻力推进→螺旋桨→耐波性，出报告/DXF/图 | 分钟 |
 | `openhull_optimize` | L/B × B/T × Cb 网格扫描找可行方案 | 分钟级，随网格立方增长 |
 | `openhull_rao` | 零速刚体 RAO（需 seakeeping 扩展） | 分钟级，随周期数增长 |
+| `openhull_hull_register` | 把一条船（型值表 CSV 或母型）登记进共享台账，发 `hull_id` 句柄 | 秒级 |
+| `openhull_hull_lines` | 按句柄切真型线（站线/水线/纵剖线/斜剖线，可镜像拼环）；点数组只落文件不进上下文 | 秒~十秒级 |
+| `openhull_hull_attitude` | 按句柄算带纵倾水线面的排水量/浮心/水线面要素（双路径互校） | 十秒级 |
+| `openhull_hull_iges` | 按句柄导出曲面蒙皮 IGES 实体 128 | 秒~十秒级 |
+
+> **版本提示**：四个 `openhull_hull_*` 句柄工具是 Stage 1 新增，**尚未随
+> v1.11.0 发布**——照上面安装命令装 `@v1.11.0` 的环境里没有它们；要用请
+> 从 `@main` 源码安装（`uv tool install "git+...@main" --extra mcp`），
+> 或等下一个发布标签。
 
 另有一个资源 `openhull://taskbook-template`：JBC 锚定的任务书模板，
 每个数量带溯源标签（[NMRI]/[DERIV]/[ASSUMED]）。
+
+**句柄与台账（Stage 1）**：四个 `openhull_hull_*` 工具共用一个台账文件
+（参数 `workspace`）。同一次工作会话里，登记与后续调用必须传**同一个**
+`workspace` 路径，句柄才能跨工具持久；不传 `workspace` 时台账只活本次
+调用（返回体会标注 `workspace_ephemeral: true`）。重复句柄会拒绝并提示
+改用新编号（如 `_rev2`），台账历史永不覆写。
 
 ## 给智能体的推荐工作流
 
@@ -113,7 +130,10 @@ Claude Desktop 相同的 JSON（字段名以该 harness 文档为准；stdio +
 4. `openhull_run` 出全链结果与产物（JSON `artifacts` 里是真实存在的
    文件绝对路径），或 `openhull_optimize` 扫描主尺度空间；
 5. 需要波浪试验级 RAO 时 `openhull_rao`；
-6. 衡准是否否决方案：报告给船舶工程师，由人拍板。
+6. 单船几何/浮态类作业走句柄链：`openhull_hull_register` 登记 →
+   `openhull_hull_lines` / `openhull_hull_attitude` / `openhull_hull_iges`
+   按句柄作业（教学出料加 `mode="teaching"`）；
+7. 衡准是否否决方案：报告给船舶工程师，由人拍板。
 
 ## 工具输出的统一形状
 
@@ -126,7 +146,7 @@ Claude Desktop 相同的 JSON（字段名以该 harness 文档为准；stdio +
   "command": ["check", "taskbook.yaml", "--json"],
   "result": { "…CLI 的 JSON 原样结果…" },
   "stderr_tail": "…尾注/拒绝理由/安装提示…",
-  "artifacts": { "design_report.md": "D:\\…\\design_report.md" }
+  "artifacts": { "design_report.md": "<工作目录>\\design_report.md" }
 }
 ```
 
