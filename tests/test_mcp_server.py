@@ -37,6 +37,8 @@ MCP_TOOLS = {
     # Stage 1 handle-based hull tools (blueprint 2026-11-27)
     "openhull_hull_register", "openhull_hull_lines",
     "openhull_hull_attitude", "openhull_hull_iges",
+    # Stage 2 wiring round
+    "openhull_hull_template", "openhull_hull_model",
 }
 
 

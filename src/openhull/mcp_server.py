@@ -516,6 +516,85 @@ def tool_hull_attitude(
     return _payload(run)
 
 
+def tool_hull_template(
+    parent: str,
+    lpp: float,
+    beam: float,
+    draft: float,
+    hull_id: str,
+    cb: float = 0.0,
+    lcb_pct: float = 0.0,
+    ship_type: str = "",
+    label: str = "",
+    workspace: str = "",
+    timeout_s: int = _DEFAULT_TIMEOUT_S["hull"],
+) -> str:
+    """Build a parametric hull template and register it under hull_id.
+
+    ``parent``: a registered template parent (``series60`` | ``jbc``).
+    The build stretches the parent onto ``lpp``/``beam``/``draft`` (m)
+    by the classical mother-ship method, then Lackenby-transforms onto
+    ``cb`` / ``lcb_pct`` when given (one or neither — the transform
+    refuses its own out-of-band requests).  ``ship_type`` (optional):
+    a registered ship_types id — the build then carries the ADVISORY
+    statistical fit report (L/B, B/d vs the textbook bands; flags,
+    never refuses).  Output: the snapshot JSON + the full declaration
+    (parent provenance, Lackenby achieved-vs-requested, type fit).
+    Handles persist ONLY inside the ``workspace`` ledger path; with
+    ``workspace`` empty the ledger is ephemeral for this call.
+    """
+    with tempfile.TemporaryDirectory(prefix="openhull_mcp_hull_") as tmp:
+        ws_path = _workspace_arg(workspace, tmp)
+        argv = ["hull-template", "--parent", parent,
+                "--lpp", str(lpp), "--beam", str(beam),
+                "--draft", str(draft), "--hull-id", hull_id,
+                "--workspace", ws_path]
+        if cb:
+            argv += ["--cb", str(cb)]
+        if lcb_pct:
+            argv += ["--lcb-pct", str(lcb_pct)]
+        if ship_type:
+            argv += ["--ship-type", ship_type]
+        if label:
+            argv += ["--label", label]
+        run = _run_cli(argv, cwd=Path(tmp), timeout_s=timeout_s)
+    payload = _payload(run)
+    if not workspace:
+        doc = json.loads(payload)
+        doc["workspace_ephemeral"] = True
+        doc.setdefault("note", "")
+        doc["note"] = str(doc["note"]) + " (ephemeral ledger: pass "
+        doc["note"] += "`workspace` to persist hull_id handles)"
+        payload = json.dumps(doc, ensure_ascii=False, indent=2)
+    return payload
+
+
+def tool_hull_model(
+    file: str,
+    mesh_out: str = "",
+    nu: int = 24,
+    nv: int = 24,
+    timeout_s: int = _DEFAULT_TIMEOUT_S["hull"],
+) -> str:
+    """Inspect a multi-patch model file (IGES entity-128 surfaces).
+
+    Output: patch count, symmetry mode and the as-modelled bounding box
+    (the file's OWN units, declared — the official JBC archive is
+    millimetres at model scale 1:40; no conversion is applied).  With
+    ``mesh_out`` (a file path) the assembled full-hull mesh is also
+    exported as JSON (vertices + triangles).  DECLARED: inspection
+    only — raw multi-patch models do not enter the shared workspace
+    ledger.  Errors (missing/broken file) refuse with the four
+    elements via the CLI's stderr.
+    """
+    argv = ["hull-model", file]
+    if mesh_out:
+        argv += ["--mesh", mesh_out]
+    argv += ["--nu", str(nu), "--nv", str(nv)]
+    run = _run_cli(argv, cwd=Path.cwd(), timeout_s=timeout_s)
+    return _payload(run)
+
+
 def tool_hull_iges(
     hull_id: str,
     output_dir: str = "",
@@ -582,7 +661,13 @@ def build_server():
             "hull_id in a workspace ledger; openhull_hull_lines / "
             "openhull_hull_attitude / openhull_hull_iges then work on "
             "the HANDLE — pass the SAME workspace path on every call of "
-            "a session, or handles do not persist.  The toolchain "
+            "a session, or handles do not persist.  openhull_hull_"
+            "template grows a NEW parametric ship from a registered "
+            "parent (series60 | jbc) onto your dimensions with an "
+            "optional Lackenby Cb/LCB target and an advisory ship-type "
+            "fit report (Stage 2); openhull_hull_model inspects a "
+            "multi-patch IGES file (as-modelled units declared, not "
+            "registered into the ledger).  The toolchain "
             "refuses out-of-applicability inputs with a stated reason — "
             "never bypass a refusal by editing the guard; fix the task "
             "book.  Stability criteria outcomes are reported, never "
@@ -602,6 +687,8 @@ def build_server():
         (tool_hull_lines, "openhull_hull_lines"),
         (tool_hull_attitude, "openhull_hull_attitude"),
         (tool_hull_iges, "openhull_hull_iges"),
+        (tool_hull_template, "openhull_hull_template"),
+        (tool_hull_model, "openhull_hull_model"),
     ):
         mcp.tool(name=name)(fn)
     mcp.resource("openhull://taskbook-template")(taskbook_template_text)

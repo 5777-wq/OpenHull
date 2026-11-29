@@ -66,6 +66,8 @@ from .intersections import (
     skin_mesh,
 )
 from .drawing import save_lines_plan_dxf
+from .hull_import import load_offsets_grid_csv
+from .hull_templates import build_template
 from .surface import fit_offsets_surface, raw_offsets_for_drawing
 from .teaching import TEACHING_NOTES
 from .workspace import Workspace
@@ -1459,6 +1461,90 @@ def _resolve_parent(name: str) -> OffsetsTable:
     return builder()
 
 
+def _is_grid_csv(path: str) -> bool:
+    """True when the CSV is the self-describing grid format (Stage 2
+    C1: ``station_m`` first column + ``wl_<height>`` columns).  The
+    DTMB-format loader keeps its own contract; this sniff only routes.
+    """
+    try:
+        with open(path, encoding="utf-8-sig", newline="") as handle:
+            for row in csv.reader(handle):
+                if row and row[0].strip().startswith("#"):
+                    continue
+                return bool(row) and row[0].strip() == "station_m"
+    except OSError:
+        return False
+    return False
+
+
+def _run_hull_template(args) -> int:
+    """hull-template: build a parametric template (parent ->
+    mother-ship scale -> Lackenby) and register it under a handle."""
+    build = build_template(
+        args.parent, lpp=args.lpp, beam=args.beam, draft=args.draft,
+        cb_target=args.cb, lcb_target_pct=args.lcb_pct,
+        ship_type=args.ship_type, name=args.hull_id)
+    ws = (Workspace.load(args.workspace)
+          if Path(args.workspace).is_file() else Workspace())
+    snap = ws.register_hull(build.table, args.hull_id, label=args.label)
+    target = ws.save(args.workspace)
+    print(json.dumps({
+        "ok": True,
+        "snapshot": snap.to_dict(),
+        "declaration": build.declaration,
+        "workspace": str(target),
+        "hull_ids": list(ws.hull_ids()),
+        "mode": "engineering",
+        "note": _WORKSPACE_NOTE,
+    }, ensure_ascii=False, indent=2))
+    print(f"workspace ledger -> {target}", file=sys.stderr)
+    return 0
+
+
+def _run_hull_model(args) -> int:
+    """hull-model: inspect a multi-patch model file (IGES) - patches,
+    as-modelled bounds, optional mesh export.  DECLARED: the model is
+    NOT registered into the shared ledger (raw IGES carries its own
+    units and need not be watertight; the ledger's snapshots are
+    metres/offsets-backed)."""
+    from .hull_model import HullModel
+
+    model = HullModel.from_iges(args.file, name=Path(args.file).stem)
+    mesh = model.to_model_mesh(nu=args.nu, nv=args.nv)
+    lo, hi = mesh.bounds()
+    doc = {
+        "ok": True,
+        "file": args.file,
+        "name": model.name,
+        "patch_count": len(model.patches()),
+        "symmetry": model.symmetry.to_dict(),
+        "bounds_model_units": {
+            "min": [round(float(v), 3) for v in lo],
+            "max": [round(float(v), 3) for v in hi],
+            "note": "AS-MODELLED units, no conversion (the official "
+                    "JBC archive is millimetres at model scale 1:40)",
+        },
+        "registered": False,
+        "note": "inspection only - raw multi-patch models do not "
+                "enter the shared workspace ledger",
+    }
+    if args.mesh:
+        out = {
+            "schema": "openhull-model-mesh-v1",
+            "name": model.name,
+            "patch_images": list(mesh.patch_images),
+            "grid_shapes": [list(s) for s in mesh.grid_shapes],
+            "vertices": [[float(c) for c in v] for v in mesh.vertices],
+            "triangles": [[int(a) for a in t] for t in mesh.triangles],
+        }
+        Path(args.mesh).write_text(json.dumps(out), encoding="utf-8")
+        doc["mesh_file"] = args.mesh
+        doc["mesh_vertices"] = int(len(mesh.vertices))
+        doc["mesh_triangles"] = int(len(mesh.triangles))
+    print(json.dumps(doc, ensure_ascii=False, indent=2))
+    return 0
+
+
 def _run_hull_register(args) -> int:
     """hull-register: put a hull under a handle in the shared ledger."""
     if args.parent and args.csv:
@@ -1469,14 +1555,29 @@ def _run_hull_register(args) -> int:
             "give an offsets CSV (with --lpp/--beam/--draft) or "
             "--parent NAME")
     if args.csv:
-        missing = [k for k, v in (("lpp", args.lpp), ("beam", args.beam),
-                                  ("draft", args.draft)) if v is None]
-        if missing:
-            raise RuntimeError(
-                "a CSV source needs --" + "/--".join(missing) +
-                " (the raw table carries no moulded scales)")
-        table = load_offsets_csv(args.csv, lpp=args.lpp, beam=args.beam,
-                                 draft=args.draft)
+        if _is_grid_csv(args.csv):
+            # self-describing grid (station_m + wl_<height> columns,
+            # Stage 2 C1): the table carries its own scales, so
+            # --lpp/--beam are optional VALIDATED declarations here
+            table = load_offsets_grid_csv(
+                args.csv, lpp=args.lpp, beam=args.beam)
+            if args.draft is not None:
+                top = max(float(v) for v in table.waterlines)
+                if abs(top - args.draft) > 1e-6 * max(args.draft, 1.0):
+                    raise RuntimeError(
+                        f"--draft {args.draft} disagrees with the "
+                        f"grid's deepest waterline ({top:.3f} m); the "
+                        f"grid format derives its scales from the "
+                        f"data - check the units or the file.")
+        else:
+            missing = [k for k, v in (("lpp", args.lpp), ("beam", args.beam),
+                                      ("draft", args.draft)) if v is None]
+            if missing:
+                raise RuntimeError(
+                    "a CSV source needs --" + "/--".join(missing) +
+                    " (the raw table carries no moulded scales)")
+            table = load_offsets_csv(args.csv, lpp=args.lpp, beam=args.beam,
+                                     draft=args.draft)
     else:
         table = _resolve_parent(args.parent)
     ws = (Workspace.load(args.workspace)
@@ -1731,7 +1832,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     hull_register.add_argument(
         "csv", nargs="?", default=None,
-        help="offsets CSV (needs --lpp/--beam/--draft); or use --parent")
+        help="offsets CSV - DTMB format (needs --lpp/--beam/--draft) "
+             "or self-describing grid format (station_m + wl_<height> "
+             "columns, scales derived from the data); or use --parent")
     hull_register.add_argument(
         "--hull-id", required=True,
         help="the handle that MCP/CLI/GUI will address the ship by")
@@ -1811,6 +1914,58 @@ def main(argv: list[str] | None = None) -> int:
     hull_iges.add_argument(
         "--workspace", default=".openhull_workspace.json")
 
+    hull_template = sub.add_parser(
+        "hull-template",
+        help="build a parametric template (registered parent -> "
+             "mother-ship scale -> Lackenby) and register it "
+             "(Stage 2.5)",
+    )
+    hull_template.add_argument(
+        "--parent", required=True,
+        help="registered template parent: series60 | jbc")
+    hull_template.add_argument("--lpp", type=float, required=True,
+                               help="moulded Lpp of the new ship, m")
+    hull_template.add_argument("--beam", type=float, required=True,
+                               help="moulded B of the new ship, m")
+    hull_template.add_argument(
+        "--draft", type=float, required=True,
+        help="design (top) draft of the new ship, m")
+    hull_template.add_argument(
+        "--cb", type=float, default=None,
+        help="target block coefficient (Lackenby transform)")
+    hull_template.add_argument(
+        "--lcb-pct", type=float, default=None,
+        help="target LCB, %% Lpp, forward of midship positive")
+    hull_template.add_argument(
+        "--ship-type", default=None,
+        help="registered ship type id for the ADVISORY statistical "
+             "fit report (e.g. bulk_carrier_double_hull)")
+    hull_template.add_argument(
+        "--hull-id", required=True,
+        help="the handle that MCP/CLI/GUI will address the ship by")
+    hull_template.add_argument(
+        "--label", default="",
+        help="human-readable label (defaults to the handle)")
+    hull_template.add_argument(
+        "--workspace", default=".openhull_workspace.json")
+
+    hull_model = sub.add_parser(
+        "hull-model",
+        help="inspect a multi-patch model file (IGES): patch count, "
+             "as-modelled bounds, optional mesh export (Stage 2)",
+    )
+    hull_model.add_argument("file", help="IGES file with entity-128 "
+                                         "B-spline surfaces")
+    hull_model.add_argument(
+        "--mesh", default=None, metavar="JSON_PATH",
+        help="also export the assembled full-hull mesh as JSON")
+    hull_model.add_argument(
+        "--nu", type=int, default=24,
+        help="mesh cells along each patch's first parameter (default 24)")
+    hull_model.add_argument(
+        "--nv", type=int, default=24,
+        help="mesh cells along each patch's second parameter (default 24)")
+
     gui = sub.add_parser(
         "gui",
         help="launch the local offline 3D workbench (Stage 1; "
@@ -1878,6 +2033,10 @@ def main(argv: list[str] | None = None) -> int:
             return _run_hull_attitude(args)
         elif args.command == "hull-iges":
             return _run_hull_iges(args)
+        elif args.command == "hull-template":
+            return _run_hull_template(args)
+        elif args.command == "hull-model":
+            return _run_hull_model(args)
         elif args.command == "gui":
             return _run_gui(args)
     except SpecValidationError as error:

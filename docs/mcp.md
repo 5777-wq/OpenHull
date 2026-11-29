@@ -106,8 +106,12 @@ Claude Desktop 相同的 JSON（字段名以该 harness 文档为准；stdio +
 | `openhull_hull_lines` | 按句柄切真型线（站线/水线/纵剖线/斜剖线，可镜像拼环）；点数组只落文件不进上下文 | 秒~十秒级 |
 | `openhull_hull_attitude` | 按句柄算带纵倾水线面的排水量/浮心/水线面要素（双路径互校） | 十秒级 |
 | `openhull_hull_iges` | 按句柄导出曲面蒙皮 IGES 实体 128 | 秒~十秒级 |
+| `openhull_hull_template` | 参数化造船：注册母型（series60/jbc）→母船缩放→Lackenby 调 Cb/LCB→入台账；可选船型统计适配建议（建议性） | 十秒级 |
+| `openhull_hull_model` | 检视多片 IGES 模型：片数/按建模单位的包围盒（显式不换算）/可选导出网格 JSON；**不入台账**（声明项） | 秒~十秒级 |
 
-> **版本提示**：四个 `openhull_hull_*` 句柄工具是 Stage 1 新增，**尚未随
+> **版本提示**：`openhull_hull_*` 句柄工具（Stage 1 起）与
+> `openhull_hull_template` / `openhull_hull_model`（Stage 2 接线轮
+> 新增）**尚未随
 > v1.11.0 发布**——照上面安装命令装 `@v1.11.0` 的环境里没有它们；要用请
 > 从 `@main` 源码安装（`uv tool install "git+...@main" --extra mcp`），
 > 或等下一个发布标签。
@@ -115,7 +119,7 @@ Claude Desktop 相同的 JSON（字段名以该 harness 文档为准；stdio +
 另有一个资源 `openhull://taskbook-template`：JBC 锚定的任务书模板，
 每个数量带溯源标签（[NMRI]/[DERIV]/[ASSUMED]）。
 
-**句柄与台账（Stage 1）**：四个 `openhull_hull_*` 工具共用一个台账文件
+**句柄与台账（Stage 1）**：`openhull_hull_*` 工具共用一个台账文件
 （参数 `workspace`）。同一次工作会话里，登记与后续调用必须传**同一个**
 `workspace` 路径，句柄才能跨工具持久；不传 `workspace` 时台账只活本次
 调用（返回体会标注 `workspace_ephemeral: true`）。重复句柄会拒绝并提示
@@ -130,7 +134,9 @@ Claude Desktop 相同的 JSON（字段名以该 harness 文档为准；stdio +
 4. `openhull_run` 出全链结果与产物（JSON `artifacts` 里是真实存在的
    文件绝对路径），或 `openhull_optimize` 扫描主尺度空间；
 5. 需要波浪试验级 RAO 时 `openhull_rao`；
-6. 单船几何/浮态类作业走句柄链：`openhull_hull_register` 登记 →
+6. 单船几何/浮态类作业走句柄链：`openhull_hull_register` 登记（支持
+   自描述网格 CSV：station_m + wl_<高度> 列，尺度从数据推导）或
+   `openhull_hull_template` 参数化造一条新船 →
    `openhull_hull_lines` / `openhull_hull_attitude` / `openhull_hull_iges`
    按句柄作业（教学出料加 `mode="teaching"`）；
 7. 衡准是否否决方案：报告给船舶工程师，由人拍板。

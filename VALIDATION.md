@@ -1141,6 +1141,26 @@ boundaries, below).
 | NEW declared limitation: conforming boundaries | the divergence volume requires adjacent patches to meet at the same boundary NODE positions (matching boundary densities); a 200×80 six-face box whose neighbours sample the shared edge at different densities measured 1680 open edges and was REFUSED — honest guard, documented in `model_mesh_volume` | refusal behaviour itself is the anchor; conforming assemblies (nu=nv boxes, catamaran, split skin) integrate exactly |
 | Regression | full suite green, ruff clean | `pytest`; `uvx ruff check src tests` |
 
+## Wiring round — Stage 2 modules reach CLI/MCP + the 116.6 m ship chain (2026-11-29)
+
+The cross-agent review's wiring finding, closed on the owner's order
+("接线轮").  DESIGN DECISION: the ledger keeps taking OFFSETS-BACKED
+citizens only — raw multi-patch IGES carries its own units (JBC =
+mm at 1:40) and need not be watertight, so it would poison the
+metre-scale snapshot semantics; the model-level surface is an
+INSPECTOR (file -> stdout JSON), declared not-registered.  The GUI
+needs NO change: new handles flow into the workbench through the
+Stage 1 ledger + SSE by construction.
+
+| Item | Disposition | Check |
+|---|---|---|
+| J1 `hull-register` grid CSV | header sniff routes the self-describing format (station_m + wl_<height>) to the C1 loader: scales DERIVED from the data, --lpp/--beam optional VALIDATED declarations; the DTMB format keeps its contract | `test_register_grid_csv_is_self_describing` (box Cb 1.0/volume exact via the CLI; wrong declared scale refuses) |
+| J2 `hull-template` | build_template -> bridge table registered under a handle; stdout carries snapshot + the full declaration (parent provenance, Lackenby achieved, ship-type fit); unknown parent/type refuse through | `test_hull_template_registers_and_declares` (Cb 0.78 achieved 1e-4; fit flags L/B in-band and B/d OUT-of-band — advisory), `test_hull_template_unknown_parent_refuses` |
+| J3 `hull-model` inspector | IGES -> patch count, as-modelled bounds (declared, no conversion), optional mesh JSON export; never touches the ledger | `test_hull_model_inspects_the_jbc_archive` (45 patches, half-beam 562.5 mm), `test_hull_model_missing_file_refuses` |
+| J4 MCP | `openhull_hull_template` + `openhull_hull_model` (subprocess discipline); instructions + `docs/mcp.md` tool table 9 -> 11 | `test_mcp_server` tool-set pin |
+| J5 116.6 m real-ship chain | `examples/real_ship_116/make_grid_csv.py` converts the R7 digitisation (Chinese row names, mm) into the grid CSV — station 0's five missing WL cells declared as linear-in-height fills; the chain converter -> C1 loader -> ledger -> true station cut runs in tests; hydrostatics vs the ship's own principals land at displacement -3.6 %, Cb -0.026, LCB -0.99 m (DECLARED screenshot-digitisation bands) | `tests/test_real_ship_116.py` (three anchors) |
+| Regression | full suite green, ruff clean | `pytest`; `uvx ruff check src tests` |
+
 ## v1.9.0 — selectable resistance method
 
 | Item | Disposition | Check |
@@ -1158,7 +1178,7 @@ boundaries, below).
 ## Reproducing
 
 ```bash
-uv run pytest                        # 668 tests (the JBC archive tests run when OPENHULL_JBC_IGES_ARCHIVE is set; optional-extra tests skip when the extra is absent)
+uv run pytest                        # 676 tests (the JBC archive tests run when OPENHULL_JBC_IGES_ARCHIVE is set; optional-extra tests skip when the extra is absent)
 uv run openhull run examples/taskbook_bulk_carrier.yaml --csv > table.csv
 ```
 

@@ -10,6 +10,7 @@ reuses whitelisted modules, so AGENTS.md section 5 gains nothing.
 """
 
 import json
+import os
 
 import numpy as np
 import pytest
@@ -20,6 +21,20 @@ from openhull.hydrostatics import hydrostatics_at
 from openhull.iges import read_bspline_surfaces
 
 CSV = "examples/data/parent_hull_offsets.csv"
+
+
+def _grid_csv(tmp_path) -> str:
+    """A small self-describing grid CSV (irregular stations, box)."""
+    path = tmp_path / "grid.csv"
+    path.write_text(
+        "station_m,wl_0.0,wl_3.7,wl_8.0,wl_12.5\n"
+        "0.0,10.0,10.0,10.0,10.0\n"
+        "1.3,10.0,10.0,10.0,10.0\n"
+        "17.0,10.0,10.0,10.0,10.0\n"
+        "44.5,10.0,10.0,10.0,10.0\n"
+        "100.0,10.0,10.0,10.0,10.0\n",
+        encoding="utf-8")
+    return str(path)
 S60_CB = 0.7984705606
 S60_GRAD = 166002.0296
 
@@ -257,3 +272,88 @@ def test_mcp_ephemeral_ledger_is_declared():
                                         hull_id="one_shot"))
     assert reg["ok"] is True
     assert reg["workspace_ephemeral"] is True
+
+
+# ------------------------------------------------- wiring round (Stage 2)
+# (owner order 2026-11-29: wire the Stage 2 modules into CLI/MCP)
+
+def test_register_grid_csv_is_self_describing(tmp_path, capsys):
+    """J1: the grid format derives its own scales - no --lpp/--beam
+    needed, and the box comes out Cb 1.0 / volume exact."""
+    ws = tmp_path / "ws.json"
+    code, doc, _ = _run_cli(
+        capsys, "hull-register", _grid_csv(tmp_path),
+        "--hull-id", "box", "--workspace", str(ws))
+    assert code == 0 and doc["ok"] is True
+    snap = doc["snapshot"]
+    assert (snap["lpp_m"], snap["beam_m"]) == (100.0, 20.0)
+    assert snap["cb"] == pytest.approx(1.0, abs=1e-9)
+    assert snap["volume_m3"] == pytest.approx(100.0 * 20.0 * 12.5,
+                                               rel=1e-9)
+    # a wrong declared scale still refuses (validated, not trusted)
+    code, _doc, err = _run_cli(
+        capsys, "hull-register", _grid_csv(tmp_path),
+        "--hull-id", "box2", "--lpp", "120",
+        "--workspace", str(tmp_path / "ws2.json"))
+    assert code == 2 and "'lpp'" in err
+
+
+def test_hull_template_registers_and_declares(tmp_path, capsys):
+    """J2: the template generator lands the built table in the ledger;
+    the declaration carries the parent provenance, the Lackenby
+    achieved-vs-requested report and the ship-type fit."""
+    ws = tmp_path / "ws.json"
+    code, doc, _ = _run_cli(
+        capsys, "hull-template", "--parent", "series60",
+        "--lpp", "180", "--beam", "30", "--draft", "9", "--cb", "0.78",
+        "--ship-type", "bulk_carrier_double_hull",
+        "--hull-id", "tpl", "--workspace", str(ws))
+    assert code == 0 and doc["ok"] is True
+    snap = doc["snapshot"]
+    assert (snap["lpp_m"], snap["beam_m"], snap["draft_m"]) == \
+        (180.0, 30.0, 9.0)
+    decl = doc["declaration"]["template"]
+    assert decl["transform"]["achieved"]["cb"] == pytest.approx(
+        0.78, abs=1e-4)
+    fit = decl["type_fit"]
+    assert fit["ship_type"] == "bulk_carrier_double_hull"
+    assert fit["lb"]["in_band"] is True          # 6.0 in [5.6, 6.87]
+    assert fit["bd"]["in_band"] is False         # 3.33 > 3.2, advisory
+    # the handle draws (the ledger path feeds hull-lines unchanged)
+    code, doc, _ = _run_cli(
+        capsys, "hull-lines", "tpl", "--planes", "station@90",
+        "--workspace", str(ws))
+    assert code == 0
+    assert doc["curves"]
+
+
+def test_hull_template_unknown_parent_refuses(tmp_path, capsys):
+    code, _doc, err = _run_cli(
+        capsys, "hull-template", "--parent", "bulk_carrier",
+        "--lpp", "100", "--beam", "20", "--draft", "6",
+        "--hull-id", "x", "--workspace", str(tmp_path / "ws.json"))
+    assert code == 2
+    assert "ship_type" in err
+
+
+@pytest.mark.skipif(
+    not os.environ.get("OPENHULL_JBC_IGES_ARCHIVE"),
+    reason="OPENHULL_JBC_IGES_ARCHIVE not set - the archived JBC IGES "
+           "lives outside the repo")
+def test_hull_model_inspects_the_jbc_archive(capsys):
+    """J3: the inspector reports the 45-patch archive in its OWN units
+    (declared, no conversion) and does not touch the ledger."""
+    code, doc, _ = _run_cli(
+        capsys, "hull-model", os.environ["OPENHULL_JBC_IGES_ARCHIVE"],
+        "--nu", "8", "--nv", "8")
+    assert code == 0 and doc["ok"] is True
+    assert doc["patch_count"] == 45
+    assert doc["registered"] is False
+    b = doc["bounds_model_units"]
+    assert b["max"][1] == pytest.approx(562.5, abs=0.5)   # mm, half beam
+
+
+def test_hull_model_missing_file_refuses(tmp_path, capsys):
+    code, _doc, err = _run_cli(
+        capsys, "hull-model", str(tmp_path / "absent.igs"))
+    assert code == 2 and "iges file" in err
