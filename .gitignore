@@ -40,3 +40,4 @@ site/
 _commit_*.txt
 _release_*.md
 _probe_*.py
+_probe_gui/
