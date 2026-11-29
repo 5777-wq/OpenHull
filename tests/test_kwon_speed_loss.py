@@ -5,8 +5,8 @@ al., J. Marine Science and Engineering 2025, 13(1), 42 (MDPI, open
 access CC-BY), section 2.2 — quoting Kwon, Y.J. (2008), The Naval
 Architect, RINA.  Primary literature archived: Kwon, Y.J. (1981),
 "On Ship Speed Performance", PhD thesis, Newcastle University
-(349 pp.).  Internal archive note with the verbatim tables:
-internal 知识库/Kwon_speed_loss/SOURCE_NOTES.md.
+(349 pp.).  The verbatim tables live in the owner's private
+archive note.
 
 Acceptance anchors:
 - the printed table 2 doubling convention (paper usage: head-sea

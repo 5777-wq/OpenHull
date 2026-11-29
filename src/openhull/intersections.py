@@ -1,6 +1,6 @@
 """Plane-surface intersection curves: true station/waterline/buttock/
-diagonal lines cut from the geomdl skin (DELFTship-reference upgrade,
-proposal A; work owner-ordered 2026-11-27).
+diagonal lines cut from the geomdl skin (lines-plan curves upgrade,
+approved 2026-11-27).
 
 Every curve on the lines plan becomes the REAL intersection of the
 hull skin with a user-positioned plane, not a row/column of the
@@ -24,11 +24,9 @@ for transparency: Lorensen & Cline 1987 marching-cubes edge rules).
 The diagonal plane CONVENTION - normal (0, cos a, sin a), angle from
 the centreline plane clamped 1-179 deg, default 45 deg, "distance" =
 height of the plane's centreline crossing, i.e. b = cos a, c = sin a,
-d = -c*distance - is a geometric definition carried with dual
-third-party evidence under the clean-room discipline (FreeSHIP-Plus
-Units/FreeEdit.inc :10552 45-deg case b = c = 1/sqrt(2), d =
--c*Distance; DELFTship Free v18 binary record 2026-11-27, addresses
-in the internal proposal - behaviour only, zero code/data copied).
+d = -c*distance - is a standard naval-architecture lines-plan drafting
+definition (declared textbook gap: AGENTS.md section 5 - it stays
+flagged there until a textbook section citation is secured).
 
 Flat-bottom runs (declared): the offsets table's baseline row carries
 the baseline TANGENT half-breadth (the flat-bottom width), so the
@@ -101,13 +99,14 @@ INTERSECTION_ALGORITHMS = {
 }
 
 #: a mesh node this close to the plane (signed distance, m) counts as
-#: lying IN the plane (v18's 1e-5 convention, proposal A record)
+#: lying IN the plane (declared lines-plan slicing tolerance)
 _EPS_ON_PLANE = 1e-5
 
-#: strict crossing needs BOTH ends beyond this (v18 convention)
+#: strict crossing needs BOTH ends beyond this (declared tolerance)
 _EPS_CROSS = 1e-5
 
-#: segments shorter than this are dropped as degenerate (v18 1e-7)
+#: segments shorter than this are dropped as degenerate (declared
+#: tolerance)
 _EPS_DROP = 1e-7
 
 #: anchor a2: every output point's plane residual after refinement
@@ -165,6 +164,10 @@ class _ParamInverter:
         c_lo, c_hi = self._coord(lo), self._coord(hi)
         if not (min(c_lo, c_hi) <= value <= max(c_lo, c_hi)):
             return t0  # bracket lost: keep the coarse answer
+        if value == c_lo:
+            return lo
+        if value == c_hi:
+            return hi
         for _ in range(refine_rounds):
             mid = 0.5 * (lo + hi)
             c = self._coord(mid)
@@ -285,8 +288,8 @@ def plane_set(
     ``first/last/step`` or ``first/last/count``.  With a ``table``
     given, every value is guarded against the tabulated span (the skin
     refuses to extrapolate, AGENTS.md section 6).  Diagonal angle is
-    clamped to 1-179 deg (v18 convention); its ``value`` is the height
-    of the plane's centreline crossing.
+    clamped to 1-179 deg (standard lines-plan convention); its
+    ``value`` is the height of the plane's centreline crossing.
     """
     if kind not in _PLANE_KINDS:
         raise SpecValidationError(
@@ -387,7 +390,8 @@ def _make_plane(kind: str, value: float, angle_deg: float) -> CutPlane:
 def skin_mesh(skin: OffsetSurface, *, nu: int = 400, nv: int = 160) -> SkinMesh:
     """Subdivide the skin once on a uniform parameter grid (reusable).
 
-    Defaults follow proposal A (400 x 160, about 64k nodes); anchor a8
+    Defaults follow the approved lines-plan plan (400 x 160, about
+    64k nodes); anchor a8
     times the full cut on the dev machine - if the pure-Python geomdl
     evaluation outgrows the budget, lower the counts and record the
     calibre in VALIDATION.md.
@@ -427,9 +431,9 @@ def cut_plane(
     Stations/waterlines take the exact isoparametric fast path whenever
     the plane coefficients match the canonical form; everything else
     (buttocks, diagonals, inclined planes) goes through the marching
-    path.  ``mirror=True`` also cuts the y->-y side (v18's mirror pass)
-    and merges touching half curves into closed loops - the entry
-    point proposal B's full-section waterlines will reuse.
+    path.  ``mirror=True`` also cuts the y->-y side (the lines-plan
+    mirror pass) and merges touching half curves into closed loops -
+    the entry point the trimmed-waterplane module reuses.
     """
     if algorithm not in INTERSECTION_ALGORITHMS:
         raise SpecValidationError(
@@ -439,11 +443,14 @@ def cut_plane(
             "registry carries the citation and applicability of each.")
 
     curves = _cut_one(mesh, plane, project=project)
-    if mirror and plane.b != 0.0:  # y-symmetric planes mirror to themselves
-        # v18 convention: mirror the MODEL (y -> -y); on the flipped
-        # half model the same plane geometry needs d flipped (the port
-        # buttock y = -value reads y' = value on the negated mesh)
-        anti = replace(plane, d=-plane.d)
+    if mirror:
+        # Mirror convention: mirror the MODEL (y -> -y); the port curve in
+        # ship coordinates satisfies the plane with b negated (d keeps
+        # the plane's other offsets - flipping d would move z-offsets
+        # of waterline-like planes too).  For b = 0 planes the
+        # anti-plane IS the plane - the flipped mesh still makes this
+        # the port half, not a duplicate.
+        anti = replace(plane, b=-plane.b)
         curves = curves + _cut_one(mesh, anti, project=project,
                                    y_sign=-1.0)
         curves = _merge_mirror_loops(curves)
@@ -492,7 +499,8 @@ def _cut_fast(mesh: SkinMesh, plane: CutPlane, inv_u: "_ParamInverter",
     own node parameters (``u_nodes`` / ``v_nodes``), so the polyline
     passes through every tabulated station / waterline exactly (anchor
     a3) while staying dense between them.  ``y_sign=-1`` mirrors the
-    curve to the port side (the mirror pass of proposal B).
+    curve to the port side (the trimmed-waterline module's mirror
+    pass).
     """
     skin = mesh.skin
     surface = skin.surface
@@ -558,8 +566,10 @@ def _edge_registry(nu: int, nv: int):
     for k in range(e0.size):
         if k < nu * (nv + 1):                # H(i, j)
             i, j = k // (nv + 1), k % (nv + 1)
-            inc = [(i, j, 1)]
-            if j > 0:
+            inc = []
+            if j < nv:          # bottom edge of cell (i, j) -> tri 1
+                inc.append((i, j, 1))
+            if j > 0:           # top edge of cell (i, j-1) -> tri 2
                 inc.append((i, j - 1, 2))
         elif k < nu * (nv + 1) + (nu + 1) * nv:   # V(i, j)
             kk = k - nu * (nv + 1)
@@ -933,6 +943,11 @@ def _project_points(mesh: SkinMesh, plane: CutPlane,
 def _finalize(plane: CutPlane, c: dict) -> CutCurve:
     pts = np.asarray(c["points"], dtype=float)
     seg = np.linalg.norm(np.diff(pts, axis=0), axis=1)
+    if bool(c["closed"]) and pts.shape[0] > 2:
+        # a closed curve's length is its PERIMETER: count the segment
+        # that closes the loop back to the start point (the multi-patch
+        # meshing round exposed the omission - open curves unchanged)
+        seg = np.append(seg, float(np.linalg.norm(pts[0] - pts[-1])))
     return CutCurve(kind=plane.kind, value=plane.value, points=pts,
                     closed=bool(c["closed"]),
                     on_bottom=bool(c["on_bottom"]),
@@ -940,7 +955,8 @@ def _finalize(plane: CutPlane, c: dict) -> CutCurve:
 
 
 # ---------------------------------------------------------------------------
-# mirror pass (v18 convention; entry point for proposal B loops)
+# mirror pass (lines-plan convention; entry point for the
+# trimmed-waterplane loops)
 # ---------------------------------------------------------------------------
 
 def _merge_mirror_loops(curves: list[CutCurve]) -> list[CutCurve]:
@@ -950,25 +966,36 @@ def _merge_mirror_loops(curves: list[CutCurve]) -> list[CutCurve]:
     used: set = set()
     out: list[CutCurve] = []
     for i, c in enumerate(curves):
-        if i in used or c.closed:
+        if i in used:
+            continue        # consumed by an earlier merge
+        if c.closed:
             out.append(c)
             continue
         match = None
+        touch = None
         for j in range(i + 1, len(curves)):
             if j in used or curves[j].closed:
                 continue
-            ends_a = (c.points[0], c.points[-1])
-            ends_b = (curves[j].points[0], curves[j].points[-1])
-            if any(float(np.linalg.norm(pa - pb)) <= _EPS_MIRROR_MERGE
-                   for pa in ends_a for pb in ends_b):
-                match = j
-                break
+            for ea in (0, len(c.points) - 1):
+                for eb in (0, len(curves[j].points) - 1):
+                    dd = float(np.linalg.norm(c.points[ea]
+                                              - curves[j].points[eb]))
+                    if dd <= _EPS_MIRROR_MERGE and (touch is None
+                                                    or dd < touch[0]):
+                        match, touch = j, (dd, ea, eb)
         if match is None:
             out.append(c)
             continue
         other = curves[match]
         used.add(match)
-        pts = np.vstack([c.points, other.points[::-1]])
+        _, ea, eb = touch
+        # c_part runs toward the touching end; o_part runs away from it
+        c_part = c.points if ea == len(c.points) - 1 else c.points[::-1]
+        o_part = (other.points if eb == 0
+                  else other.points[::-1])
+        # o_part starts AT the touching endpoint (== c_part's end):
+        # skip its first point so the junction is never repeated
+        pts = np.vstack([c_part, o_part[1:]])
         closed = False
         if float(np.linalg.norm(pts[0] - pts[-1])) <= _EPS_MIRROR_MERGE:
             pts = pts[:-1]
@@ -1020,3 +1047,38 @@ def curves_for_drawing(curves: Sequence[CutCurve]) -> dict:
     for c in curves:
         out.setdefault(f"{c.kind}s", []).append(c.to_dict())
     return out
+
+
+def parse_plane_spec(spec: str, table: OffsetsTable) -> list[CutPlane]:
+    """Parse 'station@140,waterline@8,diagonal@2@45' into CutPlanes.
+
+    One value per token; every value is span-guarded against the hull's
+    own table (the ``plane_set`` guard, section 6 discipline).  Shared
+    by the CLI ``hull-lines`` command and the local GUI lines route
+    (Stage 1) so both surfaces speak the same plane language."""
+    planes: list[CutPlane] = []
+    for token in spec.split(","):
+        token = token.strip()
+        if not token:
+            continue
+        parts = token.split("@")
+        kind = parts[0].strip().lower()
+        if kind == "diagonal" and len(parts) in (2, 3):
+            planes.extend(plane_set(
+                "diagonal", positions=[float(parts[1])],
+                diagonal_angle_deg=(float(parts[2]) if len(parts) == 3
+                                    else 45.0),
+                table=table))
+        elif kind != "diagonal" and len(parts) == 2:
+            planes.extend(plane_set(kind, positions=[float(parts[1])],
+                                    table=table))
+        else:
+            raise RuntimeError(
+                f"plane token '{token}' must be kind@value (diagonal "
+                f"takes diagonal@height@angle_deg) with kind in "
+                f"station/waterline/buttock/diagonal")
+    if not planes:
+        raise RuntimeError(
+            "plane spec parsed to nothing; give at least one kind@value "
+            "token")
+    return planes

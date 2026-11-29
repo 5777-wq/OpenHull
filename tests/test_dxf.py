@@ -39,7 +39,7 @@ def test_dxf_roundtrips_through_ezdxf(dxf_path):
 def test_dxf_has_the_planned_layers(dxf_path):
     doc = ezdxf.readfile(str(dxf_path))
     names = {layer.dxf.name for layer in doc.layers}
-    # DIAGONALS (proposal A, 2026-11-27) is created only when
+    # DIAGONALS (lines-plan curves upgrade, 2026-11-27) is created only when
     # intersection curves are passed; the legacy export stays at the
     # task 2.7 layer plan (a9 byte regression pins it).
     assert set(DXF_LAYERS) - {"DIAGONALS"} <= names

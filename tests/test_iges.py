@@ -9,6 +9,7 @@ e.g. on CI) — the same reader must handle Rhino's short header (the
 JBC file omits the last flag) and non-unit weights.
 """
 
+import os
 from pathlib import Path
 
 import numpy as np
@@ -24,7 +25,12 @@ from openhull.surface import fit_offsets_surface
 
 CSV = Path(__file__).resolve().parents[1] / "examples" / "data" / \
     "parent_hull_offsets.csv"
-JBC = Path(r"D:/OpenHull/内部文档/知识库/JBC_IGES/jbc.igs")
+#: the archived official NMRI JBC IGES file lives OUTSIDE this repo
+#: (private library); point OPENHULL_JBC_IGES_ARCHIVE at it to enable
+#: the anchor-(c) tests - unset, they skip (repo discipline: no
+#: private paths in the public tree)
+JBC = Path(os.environ.get("OPENHULL_JBC_IGES_ARCHIVE",
+                          "_jbc_archive_not_set.igs"))
 LPP, BEAM, DRAFT = 280.0, 45.0, 16.5
 
 
@@ -110,7 +116,10 @@ def test_file_structure_is_fixed_column(iges_path):
 # --------------------------- anchor (c): the official NMRI JBC IGES file
 
 
-@pytest.mark.skipif(not JBC.exists(), reason="archived JBC IGES absent")
+@pytest.mark.skipif(
+    not JBC.is_file(),
+    reason="OPENHULL_JBC_IGES_ARCHIVE not set (or file missing) - "
+           "the archived JBC IGES lives outside the repo")
 def test_official_jbc_file_parses_and_rebuilds():
     entities = read_bspline_surfaces(str(JBC))
     assert len(entities) >= 40            # the Rhino file carries 45
@@ -121,7 +130,10 @@ def test_official_jbc_file_parses_and_rebuilds():
     assert rebuilt == len(entities)
 
 
-@pytest.mark.skipif(not JBC.exists(), reason="archived JBC IGES absent")
+@pytest.mark.skipif(
+    not JBC.is_file(),
+    reason="OPENHULL_JBC_IGES_ARCHIVE not set (or file missing) - "
+           "the archived JBC IGES lives outside the repo")
 def test_official_jbc_first_surface_header():
     # hand-decoded from the file (2026-10-12): Rhino writes a short
     # header (the last flag omitted) and N1/N2 = 0 for the reader to

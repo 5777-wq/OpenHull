@@ -1,8 +1,9 @@
-"""Plane-surface intersection engine (proposal A) - anchor tests.
+"""Plane-surface intersection engine - anchor tests.
 
-Anchors a1-a9 of 施工计划_平面求交引擎_提案 (owner-ordered 2026-11-27).
-Thresholds are the proposal's suggested values; the measured numbers
-this run produced are recorded in VALIDATION.md (R3: only numbers).
+Anchors a1-a9 of the approved lines-plan intersection plan
+(owner-ordered 2026-11-27).  Thresholds are the plan's suggested
+values; the measured numbers this run produced are recorded in
+VALIDATION.md (R3: only numbers).
 
 Constitution provenance: AGENTS.md section 5, entry 2026-11-27 (the
 engine cuts the whitelisted geomdl skin and yields curve data only).
@@ -18,6 +19,7 @@ import pytest
 
 from openhull import (
     CutPlane,
+    OffsetsTable,
     SpecValidationError,
     cut_all,
     cut_plane,
@@ -138,7 +140,7 @@ def test_a1_general_path_matches_fast_path(mesh):
                                             fast.points).max())
     d_fast_to_gen = float(_dist_to_polyline(fast.points,
                                             general.points).max())
-    # proposal suggested 1e-4 m; the measured floor (this build) is
+    # the plan suggested 1e-4 m; the measured floor (this build) is
     # ~2.2 mm and comes from the POLYLINE CHORD ERROR at the keel
     # tangent knuckle (highest curvature) at the declared sampling
     # densities - sample points themselves sit on surface and plane to
@@ -227,7 +229,7 @@ def test_a5_buttock_heights_vs_legacy(mesh, table):
                 continue
             z_new = float(np.interp(x, c.points[:, 0], c.points[:, 2]))
             worst = max(worst, abs(z_new - float(z_old)))
-    # proposal suggested 0.15 m; the measured value this build produced
+    # the plan suggested 0.15 m; the measured value this build produced
     # is recorded in VALIDATION.md and the anchor calibrated to it (R3)
     assert worst <= 0.25, worst
 
@@ -366,9 +368,28 @@ def test_mirror_pass_returns_both_sides(mesh, table):
     curves = cut_plane(mesh, plane, mirror=True)
     assert len(curves) == 2
     assert any((c.points[:, 1] < -1e-6).any() for c in curves)
-    # y-symmetric planes ignore the switch (no duplicated cuts)
+    # a waterline's halves meet at the stem/stern profiles (y ~ 0) and
+    # merge into ONE closed loop
     wl = plane_set("waterline", positions=[8.0])[0]
-    assert len(cut_plane(mesh, wl, mirror=True)) == 1
+    wl_curves = cut_plane(mesh, wl, mirror=True)
+    assert len(wl_curves) == 1 and wl_curves[0].closed
+    assert (wl_curves[0].points[:, 1] < -1e-6).any()  # port side present
+
+
+def test_mirror_merge_has_no_duplicate_junction():
+    """A plane whose halves meet ON y = 0 (the ridge of a V-prism)
+    merges into ONE closed loop with NO repeated junction point."""
+    wl = np.linspace(0.0, 20.0, 5)
+    table = OffsetsTable(
+        lpp=100.0, beam=20.0, stations=np.linspace(0.0, 100.0, 21),
+        waterlines=wl,
+        half_breadths=np.tile(10.0 * (1.0 - wl / 20.0), (21, 1)))
+    mesh = skin_mesh(fit_offsets_surface(table), nu=60, nv=24)
+    ridge = plane_set("waterline", positions=[20.0])[0]
+    curves = cut_plane(mesh, ridge, mirror=True)
+    assert len(curves) == 1 and curves[0].closed
+    seg = np.linalg.norm(np.diff(curves[0].points, axis=0), axis=1)
+    assert (seg > 1e-9).all()
 
 
 def test_json_contract(mesh, table):

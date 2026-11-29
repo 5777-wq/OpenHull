@@ -8,7 +8,8 @@ above keel (m); global units = metres — any CAD tool (Rhino /
 FreeCAD / MAXSURF) can open the hull directly.
 
 Parameter layout of entity 128, pinned against the OFFICIAL NMRI
-JBC IGES file (知识库/JBC_IGES/jbc.igs, Rhino-exported, 2014) and the
+JBC IGES file (the archived Rhino-exported 2014 file, held outside
+this repo) and the
 IGES defining relations N1 = K1 - M1 + 1, A1 = N1 + 2*M1 (both
 verified against that file's knot/control counts):
 

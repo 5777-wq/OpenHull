@@ -179,7 +179,7 @@ def draw_lines_plan(raw: dict, path: str, *,
     baseline tangent) — optionally shifted by a Lackenby transform by
     interpolating each column at ``stations - dx`` beforehand.
 
-    ``curves`` (proposal A) optionally replaces the table-derived
+    ``curves`` (lines-plan curves upgrade) optionally replaces the table-derived
     polylines with TRUE plane-surface intersection curves from
     :mod:`openhull.intersections`: stations on the body plan (plus
     diagonals, drawn as slanted body-plan lines), waterlines on the
@@ -422,7 +422,7 @@ def draw_lines_plan(raw: dict, path: str, *,
 # ---------------------------------------------------------------------------
 
 #: DXF layer plan: name -> (aci colour, description).  DIAGONALS is
-#: created only when intersection curves are supplied (proposal A), so
+#: created only when intersection curves are supplied (lines-plan curves upgrade), so
 #: legacy output (curves=None) stays byte-identical to task 2.7.
 DXF_LAYERS = {
     "FRAME": (7, "sheet frame and title block"),
@@ -453,7 +453,7 @@ def save_lines_plan_dxf(
     view keeps its own equal aspect ratio (scales differ between
     views, as in the PNG sheet and as noted on the drawing).
 
-    ``curves`` (proposal A): pass
+    ``curves`` (lines-plan curves upgrade): pass
     :func:`openhull.intersections.cut_all` output to draw TRUE
     plane-surface intersection curves - station curves on the body
     plan, slanted DIAGONALS there too, real buttocks on the sheer
@@ -470,7 +470,7 @@ def save_lines_plan_dxf(
         path: output ``.dxf`` path.
         title: drawing title (ASCII characters only).
         dxf_version: ezdxf DXF version id (default R2018).
-        curves: optional intersection curves (proposal A).
+        curves: optional intersection curves (lines-plan curves upgrade).
 
     Returns:
         The written path.
