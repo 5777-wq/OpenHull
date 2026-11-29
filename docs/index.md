@@ -32,17 +32,20 @@ uv run openhull run examples/taskbook_bulk_carrier.yaml \
 
 ## 本站目录
 
-- **[快速上手（中文）](quickstart-zh.md)** —— 安装、五条核心命令逐条讲解
-- **[方法与数据来源（中文）](methods-zh.md)** —— 每个模块用的公式、出处、
-  验收数字
+- **[快速上手（中文）](quickstart-zh.md)** —— 安装、核心命令逐条讲解
+- **[MCP 服务器（中文）](mcp.md)** —— 面向 Codex / Claude / Cursor 等智能体的当前安装与工具说明
+- **[AI 与 MCP 协议契约（2.0 规范）](mcp-contract.md)** —— 句柄化 Workspace、`teaching`/`engineering` 双模式与自纠错协议
+- **[方法与数据来源（中文）](methods-zh.md)** —— 每个模块用的公式、出处、验收数字
+- **2.0 架构与路线图**：[ARCHITECTURE.md](https://github.com/5777-wq/OpenHull/blob/main/ARCHITECTURE.md) ·
+  [ROADMAP.md](https://github.com/5777-wq/OpenHull/blob/main/ROADMAP.md)
 - **英文参考页**：[Validation record](validation.md) ·
   [Changelog](changelog.md) · [Contributing](contributing.md)
 
 ## 当前状态
 
-**v1.1.0**（2026-09-25）——路线图五个阶段全部完成，419 个测试全绿
-（外部审查两批 13 条、复验残留 5 条全部修复；声明吃水反算提示；
-设计空间扫描的速度单位错已修正，验收数字见 VALIDATION 第 17 条。）
-完整验证记录（23 条验收，逐条含数字）见英文
-[Validation](validation.md) 页或仓库
-[VALIDATION.md](https://github.com/5777-wq/OpenHull/blob/main/VALIDATION.md)。
+**v1.11.0 基线 → OpenHull 2.0 演进中**：在完成五阶段初步设计闭环基础上，
+已扩展 `geomdl` B 样条曲面蒙皮、`IGES 128` 导出/读入与通用平面求交引擎，
+主线共收编 668 项测试（详见仓库 [VALIDATION.md](https://github.com/5777-wq/OpenHull/blob/main/VALIDATION.md)）；
+下一阶段目标（`Stage 1–4`：共享 Workspace、双模式 MCP、离线本地 Web 3D
+GUI、多片 3D 船体内核与教学/生产双闭环）见
+[ROADMAP.md](https://github.com/5777-wq/OpenHull/blob/main/ROADMAP.md)。

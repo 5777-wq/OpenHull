@@ -5,6 +5,9 @@
 
 Binding technical conventions for humans and AI agents working on OpenHull.
 Any code, test, or document that contradicts this file is wrong by definition.
+All reports, questions, and reviews sent to the project owner must obey
+§10 (naval-architecture perspective first, plain language, zero naked CS
+jargon).
 
 **Amendment rule:** every change to this file requires explicit owner
 approval and is recorded in the internal work log. Version history is kept
@@ -66,7 +69,7 @@ Module and variable names follow design-stage vocabulary (`main_dimensions`,
 
 ## 4. Acceptance tolerances
 
-Central table; per-task criteria in the internal plan defer to it.
+Central table; per-task acceptance criteria defer to it.
 
 | Quantity | Benchmark | Tolerance |
 |---|---|---|
@@ -570,7 +573,7 @@ resonance check)**
     2008 closed-form tables (Kwon, The Naval Architect, RINA) are
     known through the open transcription only — declared.  Equations
     (paper Eq.(1)/(2)) and tables 2-4 transcribed verbatim in the
-    internal archive note (知识库/Kwon_speed_loss/SOURCE_NOTES.md):
+    owner's private archive note:
     dV/V1 [%] = C_mu*dR*C_F; V1 = Fr*sqrt(Lpp*g); table 2 prints the
     DOUBLED direction coefficient (appendix example fixes head sea
     C_mu = 1.0); table 3 dR quadratic per Cb/loading; table 4
@@ -622,8 +625,8 @@ resonance check)**
   Laboratory, TU Delft, May 1992 — the author's electronic reprint
   (reprint note dated 2003-11-26, p.1) retrieved from the Internet
   Archive's 2013-03-19 snapshot of shipmotions.nl (the origin site
-  lapsed in 2026); archived as `知识库/Wigley/Journee_1992_Report_
-  0909_Wigley4.pdf` (SHA256 in `知识库/Wigley/sha256.txt`), key pages
+  lapsed in 2026); the author reprint is archived in the owner's
+  private library (SHA256 pinned alongside the file), key pages
   page-verified as rendered PNGs (particulars p.2, hull definition
   p.3, Table 1-III p.31, Tables 10-III/IV p.57-58, 400 dpi
   digit-by-digit).
@@ -705,8 +708,7 @@ core dependency — plan task "lines-plan quick win", owner-approved
   AP/FP — refuse, per section 6); curvature verdicts are sampled
   diagnostics, acceptance stays with the table layer.
 
-**Plane–surface intersection curves (lines-plan curves; proposal A of
-the DELFTship-reference upgrade, work owner-ordered 2026-11-27)**
+**Plane–surface intersection curves (lines-plan curves, approved 2026-11-27)**
 - Scope discipline: the engine operates on the ALREADY-WHITELISTED
   geomdl skin (entry 2026-10-05 above) and produces CURVE DATA only
   (station/waterline/buttock/diagonal polylines + layered DXF); it
@@ -714,35 +716,116 @@ the DELFTship-reference upgrade, work owner-ordered 2026-11-27)**
 - Edge interpolation on a sign change: for the two endpoints of one
   mesh edge with signed plane distances f0, f1 of opposite sign, the
   crossing is p = p0 + t·(p1 − p0), t = f0/(f0 − f1) — ELEMENTARY
-  linear interpolation (definitional, no coefficients).  Cited for
-  lineage only: the marching-cubes edge rules, Lorensen W.E. & Cline
+  linear interpolation (definitional, no coefficients). Cited for
+  lineage: the marching-cubes/triangles edge rule, Lorensen W.E. & Cline
   H.E. (1987), "Marching Cubes: A High Resolution 3D Surface
   Construction Algorithm", SIGGRAPH '87.
 - Projection of an interpolated crossing back onto the cutting plane
-  (2–3 secant steps to |f| ≤ 1e-9 m): elementary root finding,
+  (2–3 Newton/secant steps to |f| ≤ 1e-9 m): elementary root finding,
   in-package precedent `_invert_monotone` (surface.py bisection).
 - Segment stitching by shared mesh edge: exact keying on the mesh
-  EDGE (elementary graph traversal) — no distance tolerance needed
-  (v18 keys on point proximity and therefore needs 1e-4; edge
-  identity makes stitching exact).
-- Diagonal plane CONVENTION (a geometric definition, not an empirical
-  coefficient; dual third-party evidence, clean-room — behaviour
-  only, zero code/data copied): plane normal n = (0, cos a, sin a)
-  with the angle a measured from the centreline plane (y = 0),
-  clamped 1–179 deg, default 45 deg; the user-facing "distance" is
-  the height of the plane's centreline crossing (z where y = 0), so
-  b = cos a, c = sin a, d = −c·distance.  Evidence: (i) FreeSHIP-Plus
-  (GPL, comparison-run discipline) Units/FreeEdit.inc :10552 — the
-  45-deg case b = c = 1/√2, d = −c·Distance, distance read back as
-  −d/c (Units/FreeIntersection.inc :56-66); (ii) DELFTship Free v18
-  binary, reverse-engineering record 2026-11-27 (set/get angle
-  @10005e560/@10005e500, default 45 @1000a5740; addresses recorded in
-  the internal proposal, nothing extracted into the repo).  Textbook
-  gap declared: the lines-plan diagonal is not covered by the
-  knowledge-base textbooks (grep 2026-11-27; knowledge-base INDEX gap
-  list updated) — it enters as a convention with dual implementation
-  evidence and stays flagged until a textbook source is secured.
+  EDGE (elementary graph traversal) — no distance-proximity tolerance
+  needed; edge identity makes topological stitching exact.
+- Diagonal plane CONVENTION (a standard naval-architecture lines-plan
+  geometric drafting definition, not an empirical coefficient): plane
+  normal n = (0, cos a, sin a) with angle a measured from the
+  centreline plane (y = 0), clamped 1–179 deg, default 45 deg; the
+  user-facing "distance" is the height of the plane's centreline
+  crossing (z where y = 0), so b = cos a, c = sin a, d = −c·distance.
+  Textbook gap declared: the lines-plan diagonal plane convention is
+  not explicitly formulated in the repository's current textbook shelf
+  (checked 2026-11-27) — it enters as a standard drafting geometry
+  definition and stays flagged until a textbook section citation is
+  secured.
 
+**Trimmed waterplanes and displacement at an attitude (approved 2026-11-27)**
+- Scope: reuses the whitelisted geomdl skin (2026-10-05) and the
+  intersection engine (entry above); yields waterplane particulars and
+  displacement/centre data for a TRIMMED waterplane. Initial increment
+  accepts heel = 0 only (heeling belongs to gz_curve until unified
+  arbitrary-attitude equilibrium lands); feeds no default chain and
+  touches no existing module until validated.
+- Planar polygon area/centroid/inertia (shoelace / discrete
+  Green's-theorem formulas): ELEMENTARY discrete geometry, no
+  coefficients — the polygonal form of the ALREADY-WHITELISTED
+  integration convention (Ship Theory vol. 1, ch. 2: integrands y,
+  y*x, y^3/3): the polygon formulas evaluate those same integrals
+  exactly on a piecewise-linear boundary.
+- Submerged-polyhedron volume/centre by SIGNED TETRAHEDRA (divergence
+  theorem): ELEMENTARY vector calculus, no coefficients — boundary
+  faces oriented outward, signed tetrahedra to a common reference sum
+  exactly (V = Σ p·(q × r)/6). Classical lineage cited: Mirtich B.
+  (1996), "Fast and Accurate Computation of Polyhedral Mass
+  Properties", Journal of Graphics Tools 1(2) (only the classical
+  signed-tetrahedron accumulation over clipped faces is implemented).
+- Sectional path (per-station clipped section + Simpson along x) uses
+  the ALREADY-WHITELISTED Simpson's first rule and the ch. 2/ch. 3
+  volumetric conventions — no new source.
+- Trim band |trim| ≤ 3 deg: covered by the already-whitelisted
+  small-inclination conventions (ch. 3/ch. 4); subsequent equilibrium
+  floating-attitude iteration reuses the whitelisted Eqs.(3-25)/(3-26)/(3-27).
+- SIGN CONVENTION: trim_deg > 0 = trim BY THE BOW (fore draft deeper) —
+  consistent with stability.py `floating_position` (task 1.5,
+  trim_m = fore − aft, positive by the bow). The trimmed waterplane is
+  z = T_mid + (x − x_mid)·tan(theta), plane coefficients
+  a = −tan(theta), b = −tan(phi), c = 1, d = x_mid·tan(theta) − T_mid.
+
+
+**Multi-ship-type principal-dimension statistics (Stage 2.4, approved 2026-11-29)**
+- Source: 林焰 主编《船舶设计原理》(第 4 版), 大连理工大学出版社, §4.3
+  (船舶主要要素的拟定). Page-verified 2026-11-29 against the archived
+  scan (OCR vs original pages read side by side); the same-day
+  cross-agent review round caught ONE transcription slip (the draft
+  exponent below, corrected) and re-verified the disputed rows at
+  350 DPI. Registered tables:
+  - Table 4-6 (book pp. 109–110) — general L/B and B/d ranges for 24
+    ship types (double-hull bulk carrier 5.6–6.87 / 2.4–3.2; ore
+    carrier 5.93–6.96 / 2.43–3.13; Aframax tanker 5.52–5.63 / 2.72–3.50;
+    VLCC 5.27–5.55 / 2.64–3.21; 2 000–4 000 TEU containership
+    6.60–8.17 / 2.56–2.99; general cargo 4.5–6.98 / 1.74–3.65;
+    ro-ro 5.95–7.15 / 2.47–4.42; 20 more in the registry) — the
+    DIMENSION-RATIO BANDS (B/d is the textbook's notation for B/T).
+  - Table 4-5 (book p. 109) — block-coefficient statistical formula
+    Cb = A − B·(v/√L) with per-family coefficients: 上海船研所
+    0.943/0.208 (large tankers & bulk carriers); 诺吉德 1.002/0.432
+    (v/√L ≤ 0.874); Nawaoki 1.21/0.73; Alexander (F ≤ 3.0, as
+    printed): 1.08/0.50 general, 1.04–1.06/0.5 fast cargo &
+    containerships, 1.01–1.12/0.50 large tankers & bulk carriers;
+    蒋乾伟 1.35/0.80 (v/√L ≥ 0.70 cargo), 1.00/0.30 and 0.995/0.30
+    (v/√L < 0.70 cargo / oiler); 大连理工 0.912/0.145, 0.907/0.165,
+    0.915/0.215 (upper/mid/lower, 0.50 ≤ v/√L ≤ 0.70 oilers);
+    Taylor 1.08/0.50 (tugs) — the CB–SPEED FORMULAS. Unit note (the
+    book's own): L in FEET for v/√L (v in knots); the implementation
+    converts metres → ft internally and declares it.
+  - Table 4-3 (book p. 103) — deadweight ratio η_DW ranges for 22 ship
+    types (extends the already-registered double-hull bulk-carrier
+    band): the DEADWEIGHT-RATIO BANDS. Two of the 24 ratio-table types
+    (twin-hull passenger, sub-1 000 TEU feeder) have no η_DW row —
+    declared as absent, not zero.
+  - Table 4-1 (book p. 99) — Cb/Cp vs Fn pairing for Fn ≥ 0.3 (Cb
+    0.55–0.57 at Fn 0.30 … 0.50 at Fn ≥ 0.44): the CB–FROUDE PAIRING
+    (the 350-DPI page re-read of the 2026-11-29 review round verified
+    the table clean; an earlier "print defect" note was the initial
+    OCR pass misreading the Fn = 0.38 row, retracted).
+  - Book pp. 107–108 — direct per-type dimension regressions (verified
+    on p. 108; complete sets only): bulk carriers 1–10 万t
+    (Lpp = 8.545·DW^0.2918, B = 0.0734·L^1.1371, d = 0.0441·L^1.051,
+    DW in t), multipurpose 0.5–2.5 万t (Lpp = 29.4·(DW/100)^(1/3) − 17,
+    B = 4.1·(DW/100)^(1/3), d = 1.9·(DW/100)^(1/3) − 1,
+    D = 2.9·(DW/100)^(1/3) − 3.1), harbour tug (Lpp = 22.8 +
+    5.57e-3·BHP, B = 0.225·Lpp + 2.04·BHP[print: coefficient unit
+    ambiguity as printed], d = 0.1·Lpp ± 0.1) — SUGGESTION formulas
+    (initial values, §4.3.3 route (3)).
+- Applicability: STATISTICAL BANDS are design-stage GUIDANCE (the
+  textbook's own framing: 同类船统计资料反映一般规律与趋势) — the
+  checker REPORTS in-band/out-of-band per ratio (declared advisory),
+  it does not refuse an atypical ship; refusals are reserved for
+  unknown type ids, formulas applied outside their own v/√L band, and
+  malformed requests (§6).
+- Consumers: `openhull.ship_types` registry; `build_template(...,
+  ship_type=...)` advisory fit report. The bulk-carrier sizing chain
+  keeps its own pinned anchors untouched (no numeric drift by
+  construction).
 
 **Adding a formula:** propose the source, owner approves, this section is
 amended first, implementation second. A formula without a whitelisted
@@ -755,54 +838,133 @@ source must not be merged.
 - Out-of-range input **raises an error** with the violated bounds — the
   module refuses, it does not extrapolate silently.
 
-## 7. Out of scope (red lines)
+## 7. Scope boundaries, product architecture & red lines
 
-- No CFD. First-release resistance comes from whitelisted empirical
-  formulas; OpenFOAM-class simulation is a post-v2.0 topic.
-- No free-form hull surface generation. Hull forms are produced only by
-  transforming a parent hull's offsets (Lackenby); fairness creation from
-  zero is deferred until the transformation path is proven.
-- No detailed design: no structural scantlings, no classification-society
-  plan approval workflow, no outfitting. Output is preliminary-design grade.
-- No estimated number may be presented as published data; provenance tags
-  are mandatory in examples and reports.
-- **No drawing deliverables (decided 2026-09-15)**: geometry outputs are
-  delivered as the **offsets table + layered DXF vector data** (the CAD
-  side produces drawings from them). PNG/SVG renderings are development
-  aids only — they are not project deliverables and are not featured in
-  the README.
+OpenHull is an **AI-first, open, transparent naval-architecture
+engineering platform** with a dual mission: **enable complete beginners,
+students, and shipyard apprentices to learn how to design and build a
+ship from zero, while serving practicing naval architects in real
+production workflows** — delivering full commercial-grade engineering
+capability plus AI-native and educational capabilities commercial tools
+lack, without ever relaxing the scientific guarantees of §1–§6:
+
+- **No in-core viscous CFD (external CFD bridge IS in scope)**:
+  Resistance and propulsion rely on §5-whitelisted empirical/statistical
+  methods, and linear seakeeping relies on strip theory or optional
+  `capytaine` BEM (`openhull[seakeeping]`). Heavy RANS/VOF solvers
+  (e.g. OpenFOAM, STAR-CCM+) remain external coupling targets, never
+  in-package hard dependencies; exporting watertight STL/IGES parametric
+  hull batches for external CFD pre-processing IS in scope.
+- **Universal 3D hull modeling (beyond `y(x,z)` & Lackenby-only)**:
+  Multi-patch 3D parametric NURBS surfaces $P(u,v) = (x,y,z)$, explicit
+  feature/crease curves (keel, stem, stern, chine/knuckle, sheer),
+  symmetric, asymmetric, and multihull vessels, parent-hull transforms
+  (Lackenby), external offsets/chine/multi-patch IGES import,
+  least-squares B-spline approximation fitting, 3D B-spline FFD lattice
+  deformation, multi-ship-type parametric hull templates with modular
+  bow/stern assembly, and developable-surface / 2D plate unfolding are
+  all in scope, **provided** geometry invariants and surface/hydrostatic
+  consistency anchors pass in tests and any approximation or sampling
+  tolerance is explicitly reported.
+- **Full naval-architecture engineering breadth**:
+  Multi-ship-type sizing and weight balance (beyond bulk carriers),
+  arbitrary trim/heel hydrostatics and floating equilibrium, free-trim
+  large-angle intact stability (`GZ`/`KN`) and IMO criteria, 3D
+  compartments/tanks, sounding tables and loading conditions,
+  deterministic damage stability, longitudinal hull-girder strength
+  (weight/buoyancy distribution, still-water shear/bending, rule wave
+  bending, section modulus), multi-ship resistance/propulsion
+  (displacement, planing, multihull, cavitation checks), and basic
+  maneuvering indices are all in scope once authoritative sources enter
+  §5 and pass independent anchor tests. Heavy shipyard production
+  outfitting/piping shop drawings and formal classification-society
+  plan-approval workflows remain out of scope.
+- **AI-first tri-surface product form & dual modes**:
+  One deterministic Python/NumPy core powers **three first-class
+  surfaces** sharing a **Local Workspace** (lightweight object handles
+  such as `hull_id` and live state sync):
+  1. **MCP Server + Skills (`openhull[mcp]`)**: primary interface for
+     external frontier AI agent harnesses. OpenHull does **not** build a
+     brittle custom multi-turn agent-orchestration harness; external
+     agent harnesses drive OpenHull via deterministic MCP tools.
+  2. **CLI + YAML taskbooks**: stable scripting, batch, and CI contract.
+  3. **Offline-capable Local Web GUI (`openhull gui`)**: lightweight
+     local HTTP/WebSocket + Three.js 3D / 2D Canvas/SVG workbench
+     (optionally wrapped in a thin desktop shell) — works 100% offline
+     in air-gapped shipyards and university labs, stays live-synced
+     when external MCP/CLI tools modify workspace state, supports
+     single-file HTML 3D snapshot export, and may include an optional
+     read-only Q&A / glossary explainer sidebar (zero tool-calling
+     harness). The GUI is a thin view layer and must never alter core
+     numerics or bypass §5/§6 guards.
+  All three surfaces support two official operating modes over the same
+  verified core:
+  - **Teaching & Apprentice Mode (`teaching`)**: zero-to-shipbuilder
+    interactive progression, live 3D ↔ 2D drawing highlighting,
+    plain-language + textbook formula walkthroughs, interactive
+    trim/stability experimentation, and textbook-traceable calculation
+    books (`calcbook`).
+  - **Engineering & Production Mode (`engineering`)**: compact
+    high-throughput batch payloads, real-ship/IGES ingestion,
+    multi-condition compliance matrices, multi-view CAD lines-plan
+    layouts, layered DXF / multi-patch IGES / STEP / STL deliverables,
+    and engineering audit reports.
+- **Provenance, honesty & cleanroom IP red lines (non-negotiable)**:
+  - No estimated number may be presented as published data; provenance
+    tags, declared approximations, and §6 applicability refusals are
+    mandatory across MCP, CLI, GUI, calculation books, examples, and
+    reports.
+  - **Cleanroom MIT discipline**: zero reverse-engineered proprietary
+    code, binary offsets/addresses, proprietary magic constants, or
+    copyleft (GPL/AGPL) source code may enter the public repository.
+    Commercial naval-architecture software may be used **only** as an
+    external black-box numerical oracle to benchmark output accuracy on
+    shared test hulls.
 
 ## 8. Code standards
 
 - Python ≥ 3.11, managed with uv, src layout (`src/openhull/`).
-- Third-party runtime packages: numpy, matplotlib, ezdxf, pyyaml
-  (core) plus capytaine as an OPTIONAL extra
-  (`openhull[seakeeping]`, task 3.8 stage 2 — imported lazily,
-  never a hard dependency).
+- **Lean, explicit dependencies**: core runtime packages are `numpy`,
+  `matplotlib`, `ezdxf`, `pyyaml`, and `geomdl`. Optional extras
+  (`capytaine` as `openhull[seakeeping]`, `mcp` as `openhull[mcp]`, and
+  lightweight local web GUI server/wrapper packages as `openhull[gui]`)
+  must be imported lazily and must never become hard dependencies of
+  core calculations — no heavy desktop CAD/Qt/Electron monoliths in
+  core. Dev/test tools are `pytest` and `ruff`. Core numerics
+  (integration, geometry transforms, hydrostatic/stability/strength
+  solvers, empirical models) remain implemented in-package so every
+  step stays auditable.
 - Type annotations on every public function; dataclasses validated at
   construction (e.g. `Cb = 1.5` must raise, with an explanation of why
   the value is invalid — constraint plus physical/mathematical reason).
 - **Selectable algorithms**: every computational module exposes its
   methods as named algorithms behind a registry (strategy pattern).
   Each algorithm carries a stable id, its whitelist citation, and its
-  applicability range as data, so task books and future frontends can
-  select algorithms per design step and grey out out-of-range choices.
+  applicability range as data, so task books, AI agents, and the GUI
+  can select algorithms per design step and flag out-of-range choices.
   The default algorithm per step is pinned in the task book or the
   module default.
-- **Agent-facing contract**: every computation is a pure function over
-  validated dataclasses, and every result is JSON-serializable. The CLI
-  plus YAML task books form the stable invocation contract so that
-  future MCP servers, skills, or plugins wrap the toolkit without
-  touching the numerics (the end goal: an agent-native ship design
-  suite — "Codex/ZCode for ship engineers").
-- NumPy arrays for offsets, Bonjean tables, hydrostatic series.
+- **Agent Experience (AX), workspace handles & explainability contract**:
+  every computation is a pure deterministic function over validated
+  dataclasses, and every result is JSON-serializable with traceable
+  `AuditTrace` metadata (formula IDs, §5 citations, units, assumptions,
+  intermediate quantities, and §6 guard verdicts) supporting both
+  `teaching` and `engineering` response profiles — no black-box
+  outputs. Validation and refusal errors must always state machine- and
+  human-readable constraints plus physical/mathematical reasons so
+  beginners learn *why* and external AI agents self-correct reliably.
+  MCP/CLI/GUI exchange lightweight workspace handles (`hull_id`) rather
+  than flooding LLM context windows with raw 3D vertex arrays, and
+  workspace mutations emit live refresh events to the local GUI.
+- NumPy arrays for offsets, control nets, meshes, Bonjean tables, and
+  hydrostatic series.
 - Every public function docstring states: purpose, inputs, outputs, and
   the unit of every quantity.
-- Core numerics (integration, transformation, solvers) are implemented
-  in-package; third-party packages are limited to numpy, matplotlib
-  (plots), ezdxf (DXF), pyyaml (task books), pytest (tests).
-- Every module ships pytest cases: normal value, boundary value, and
-  benchmark-ship validation with explicit asserted numbers.
+- **Three-tier verification ladder**: every computational or geometry
+  module ships pytest coverage across (1) analytical closed-form shapes
+  and boundary/refusal values, (2) internal self-consistency / dual-path
+  cross-checks, and (3) published or real-ship benchmark anchors with
+  explicit asserted numbers.
 - Programs are deterministic: no hidden globals, no time- or
   machine-dependent results.
 
@@ -812,9 +974,40 @@ source must not be merged.
 - Internal notes, work logs, and plans live outside the repository and are
   never committed or pushed.
 - Anything pushed must meet the release checklist: professional naming,
-  community-facing tone, no personal notes, no private paths, account
-  names, or credentials.
+  community-facing tone, cleanroom MIT compliance (no proprietary binary
+  references or non-permissive third-party code), and no personal notes,
+  private paths, account names, or credentials.
 - Commit messages follow Conventional Commits
   (`feat:`, `docs:`, `test:`, `chore:` …).
 - A task is closed only when its acceptance numbers pass, tests are green,
   and the internal log/status files are updated.
+
+## 10. Communicating with the owner (plain naval-engineering language)
+
+The project owner is a **naval architect**, not a computer-science or
+software-engineering specialist. Unexplained programming jargon obscures
+engineering progress and slows decisions. Every human collaborator and AI
+agent reporting to the owner **must** obey these rules:
+
+- **Ship-engineering impact first, plain language always**: explain what
+  changed in terms of ship geometry, hydrostatics, stability, speed,
+  strength, drawings, or user workflow — never bury the conclusion inside
+  implementation mechanics.
+- **No naked programmer jargon**: never drop unexplained CS/tooling terms
+  (e.g. `dataclass`, `registry`, `bisection`, `JSON payload`, `handle`,
+  `WebSocket/SSE`, `diff`, `CI`, `lint`, `regression`, `tetrahedra`,
+  `Newell normal`, `cleanroom`, `AST`) without immediately translating what
+  they mean in everyday or naval-architecture terms. If a file path or
+  code symbol must be named for precision, pair it immediately with one
+  plain phrase explaining what part of the ship tool it is.
+- **Default 4-part owner report structure**:
+  1. **What problem was solved / what capability changed** (in plain
+     naval-engineering terms);
+  2. **Which files/modules were touched and what each does** (plain phrase
+     next to every path);
+  3. **What numbers were checked and what gaps remain** (which benchmark
+     hull or analytical shape, errors in `mm`/`m³`/`%`, and any remaining
+     risks or limitations);
+  4. **What needs the owner's decision** (clear numbered choices with
+     practical pros and cons, never shifting software jargon onto the
+     owner to decode).

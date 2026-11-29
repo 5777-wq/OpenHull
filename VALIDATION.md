@@ -600,8 +600,8 @@ These are features of the current stage, not hidden weaknesses:
     section 2.2 (real 23-page PDF from mdpi-res.com after the
     main /pdf endpoint returned a bot page), and the primary
     literature Kwon, Y.J. (1981), Newcastle PhD thesis (349 pp.).
-    Equations (1)/(2) and tables 2-4 transcribed verbatim (internal
-    知识库/Kwon_speed_loss/SOURCE_NOTES.md); the 2008 RINA original
+    Equations (1)/(2) and tables 2-4 transcribed verbatim (owner's
+    private archive note); the 2008 RINA original
     is not freely available — declared.  Checks:
 
 | Check | Result | Criterion |
@@ -910,9 +910,9 @@ These are features of the current stage, not hidden weaknesses:
 | Official JBC anchor | all 45 entity-128 surfaces of jbc.igs rebuild through geomdl NURBS (the first surface's degrees/ctrl shape/knot lengths hand-pinned exactly); declared limitation: that export's control-net bounding box does not match the full-scale ship — scale/axis semantics NOT anchored, owner CAD check deferred to the 93 m sea trial | JBC tests (skip when archive absent) |
 | Regression | full suite 511 passed (505 + 6 new), ruff clean | `pytest`; `uvx ruff check src tests` |
 
-## Proposal A — plane-surface intersection engine (DELFTship-reference upgrade, work start 2026-11-27)
+## Lines-plan curves — plane-surface intersection engine (approved 2026-11-27)
 
-Anchor thresholds below are the proposal's SUGGESTED values, calibrated
+Anchor thresholds below are the approved plan's SUGGESTED values, calibrated
 against the measured numbers of this build per R3 (owner-ordered work
 start; sources in AGENTS.md section 5, entry 2026-11-27).  Fixture: the
 packaged Series 60 parent (Lpp 280 m, B 45 m), default mesh 400x160.
@@ -930,10 +930,216 @@ packaged Series 60 parent (Lpp 280 m, B 45 m), default mesh 400x160.
 | a8 batch timing | full lines-plan batch (49 stations + 17 waterlines + 3 buttocks + 3 diagonals): mesh build 1.13 s + cuts **1.00 s** (budget 5 s; dev machine; mesh reusable across cuts) | `test_a8_full_lines_plan_batch_within_budget` |
 | a9 legacy byte regression | export with curves=None is byte-identical to the pre-change (git HEAD) build over the ENTITIES section (118,893 bytes) — the ONLY differing bytes anywhere are ezdxf's per-document random FINGERPRINTGUID/VERSIONGUID and creation timestamp, which the pre-change build randomises too (verified against the HEAD build's own two saves: 70+11 differing bytes, ALL in those fields) | `test_a9_legacy_dxf_bytes_unchanged` (golden: tests/data/legacy_lines_plan_a9_golden.dxf) |
 | Diagonal convention | plane (0, cos a, sin a), value = centreline-crossing height: the cut's centreline-nearest point lands at z ≈ value (0.2 m gate) with |y| < 1 m at 45 deg | `test_diagonal_convention` |
-| Mirror pass | buttock plane with mirror=True returns the starboard AND port curves (port = y-negated model, plane d flipped); y-symmetric planes ignore the switch | `test_mirror_pass_returns_both_sides` |
+| Mirror pass | buttock plane with mirror=True returns the starboard AND port curves (port = y-negated model, anti-plane carries b negated — d untouched, so waterline-like z offsets do not move); a waterline's two halves meet at the stem/stern profiles and merge into ONE closed loop carrying both sides | `test_mirror_pass_returns_both_sides` |
 | Guards | out-of-span plane values refuse (§6, four-element message); unreachable planes refuse with the reachable band; unknown algorithm/kind refuse | guard tests |
 | Declared deviations found while building | (i) the geomdl skin's coordinate EMBEDDING is (x, height, half-breadth) — surface.py reads slot 2; the engine reorders to ship (x, y, z) at every evaluation site; (ii) curves are NOT clipped to [0, B/2]: the interpolant's overshoot beyond the extreme half-breadths (max 5.0 mm above B/2 at the beam-max bulge, measured at x = 137) is kept on the curve — clipping would falsify geometry more than the mesh chord error; (iii) inverted node parameters carry ~1e-12 noise — near-duplicate samples dropped (1e-9) so the polyline cannot fold back | code comments + this record |
 | Regression | full suite green (511 + 18 new); ruff clean | `pytest`; `uvx ruff check src tests` |
+
+## Stage 0 — debt clearance: mirror-loop fix, trimmed-waterplane module, cleanroom lock (2026-11-28)
+
+Stage 0 of the OpenHull 2.0 blueprint (owner-approved 2026-11-27; §5
+entries of the same date). Fixture hulls: three analytic PLANAR-FACED
+parents (box L100×B20×D20 m, longitudinal V-prism, linearly tapered
+box) on which the interpolating skin, the faceted mesh and BOTH
+buoyancy paths are exact — analytic assertions are pinned to float
+noise, not sampling tolerances — plus the packaged Series 60 parent
+(Lpp 280 m, B 45 m, mesh 200×80).
+
+| Item | Disposition | Check |
+|---|---|---|
+| Mirror-loop merge fix | `_merge_mirror_loops` rewritten as nearest-endpoint pairing (the old first-touch pairing could join the wrong ends); the anti-plane now carries **b negated** instead of d (d untouched keeps waterline-like z offsets in place); a y-symmetric plane's two halves meet at the stem/stern profiles and merge into ONE closed loop | `test_mirror_pass_returns_both_sides` |
+| Kernel defect 1: closure-ring dedupe | the hull-polyhedron closure rings dropped points that differ only in z — the stem/transom fan triangles collapsed and the stem face silently contributed ZERO signed volume (measured on the box: full-hull sum 26 666.67 m³ instead of L·B·D = 40 000.00 m³). Fix: 3D dedupe. After: 40 000.000000 m³ | `_hull_registry.add_loop` + `test_b3_*` (v0 guard now meaningful) |
+| Kernel defect 2: cap-chain keys | adjacent triangles traverse a shared crossing edge in OPPOSITE directions and the two float computations are not bit-identical — exact byte keys fragmented the waterplane cap chain (box: 26 fragments, cap volume ≈ 0, submerged 15 797.62 m³). Fix: endpoint keys quantised to a 1e-9 m grid, cap points recovered from the first-seen crossing. After: one closed cap loop, 20 000.000000 m³ | `buoyancy_mesh_clip` + `test_b3_box_displacement_exact` |
+| Kernel defect 3: inverter boundary drift | `_ParamInverter.invert` walked the bisection away from a bracket end whose coordinate EXACTLY equalled the target (the AP station x=0 landed at x=0.05 m: station area −3.7e-2 m², tapered-box sectional volume −6.1e-2 m³). Fix: equality short-circuit on the bracket ends. After: sectional path exact to machine zero | `_ParamInverter.invert` + `test_b3_tapered_box_displacement_exact` |
+| waterplane_properties frame fix | e1 = x̂ − n_x·x̂ was algebraically wrong (normalised back to the HORIZONTAL x axis, out of the tilted plane — the waterplane area degenerated to its horizontal projection ×cos trim). Fix: e1 = x̂ − (x̂·n)n with the normal oriented up; the 3D centroid reconstructs from in-plane coordinates plus the constant plane offset, never from pts[0] | analytic waterplane rows below (area/lcf/ix/iy exact to 1e-15) |
+| b3 analytic box, trim 2° | both paths exact: ∇ = L·B·T = 20 000 m³ (worst rel err 4.5e-15); the trimmed box does NOT keep symmetric centres — LCB = xm + t·L²/(12T) = 52.9089 m, VCB = (T² + t²L²/12)/(2T) = 5.0508 m, both to 1e-14; waterplane: area = L·B/cos = 2 001.22 m², lcf 50.000000 m, Ix = ℓ·B³/12, Iy = ℓ³·B/12 — worst rel err 1e-16 | `test_b3_box_*` |
+| b3 analytic V-wedge, trim 1.5° | ∇/LCB/VCB closed-form (the V-section centroid is NOT z_w/2): worst rel err 5.5e-15; waterplane area/lcf/Ix ≤ 1.6e-15 | `test_b3_wedge_*` |
+| b3 tapered box, trim 1° | mesh-clip exact to 3.2e-10 rel; sectional exact after defect-3 fix | `test_b3_tapered_*` |
+| b1 upright degeneration (S60, T = 8 m) | vs the table-level chain: Aw 2.55e-4 rel, Ix 8.94e-4, Iy 4.16e-4 (gate ≤ 0.5%); ∇ 6.16e-5 (gate ≤ 0.2%); LCB 0.0050 m = 0.0018% Lpp (gate ≤ 0.05%) — the declared difference source is table-level linear interpolation vs the smooth surface | `test_b1_upright_degenerates_to_even_keel` |
+| b2 dual-path across the trim grid −3…+3° | ∇ rel diff worst 1.24e-4 at +3° (gate 1e-3); LCB path difference worst 0.0153 m (gate 0.05% Lpp = 0.14 m) | `test_b2_dual_path_agrees_across_trim_grid` |
+| b4 trim about the LCF (δ = 0.25°/0.5°) | the residual is pure second order: doubling δ scales the shift 3.916× (θ² law = 4, gate 3.5–4.5); |δV|/V = 4.54e-4 at 0.5° — the plan's 1e-6 is the δ→0 limit, recalibrated per R3 | `test_b4_trim_about_lcf_preserves_displacement` |
+| b5 floating_position cross-check (trim 1°, both ships) | plane vs equilibrium-solve drafts: fore +0.0053 / aft −0.0040 m (Series 60), +0.0031 / −0.0003 m (JBC analytic) — gate 0.05 m; the declared difference source is floating_position's per-station local-draft approximation (B2 will replace the comparison, not the approximation) | `test_b5_matches_floating_position_*` |
+| b6 guards | trim 3.5° (band ±3°), heel ≠ 0, draft above the tabulated span, waterline leaving over the deck edge (T=12, trim 3° → bow waterline z = 19.33 > 16.5): all refuse with field / value / allowed band / physical-reason messages | `test_b6_*` |
+| b7 determinism + JSON | repeated runs byte-identical `to_dict()`; `json.dumps` round-trip | `test_b7_deterministic_and_json_serializable` |
+| Cleanroom lock | no proprietary product names, binary addresses or decompiled evidence anywhere in `src/`, `tests/`, docs: the diagonal-plane convention now stands on the standard lines-plan drafting definition with the declared textbook gap (§5), and the GPL/behavioural evidence lines were removed from AGENTS.md / AGENTS_zh.md / intersections.py / attitude.py / VALIDATION.md | repo-wide grep (zero hits) |
+| Private-path hygiene (owner-approved follow-up, 2026-11-28) | the archived JBC IGES anchor tests now read the archive location from the `OPENHULL_JBC_IGES_ARCHIVE` environment variable (unset → skip with instructions) instead of a hardcoded owner path committed since v1.11.0; the owner's private library paths (知识库/…) were removed from the constitution's Kwon and Wigley whitelist entries (both languages), and every internal plan/codename reference in public files was neutralised | `grep -rn "D:/\|知识库\|施工计划\|proposal" src tests *.md` (zero private/codename hits) |
+| Edge-case polish (owner-approved follow-up, 2026-11-28) | (i) mirror-merged loops no longer repeat the junction point (a ridge-plane merge produced 801 points incl. 1 zero-length segment — now exact); (ii) a mesh vertex lying exactly ON the waterplane no longer breeds a zero-length phantom cap loop (box cap loop count 2 → exactly 1; volume was exact before and after) | `test_mirror_merge_has_no_duplicate_junction`; `test_b3_box_displacement_exact` (n_cap_loops == 1) |
+| Regression | full suite green (529 + 23 new), ruff clean | `pytest`; `uvx ruff check src tests` |
+
+## Stage 1 increment 1.1 — shared workspace state layer (2026-11-28)
+
+The blueprint's Stage 1 first checklist item (owner-approved 2026-11-27;
+contracts in ARCHITECTURE.md §3.2): `hull_id` handles, immutable
+snapshots and a replayable event log shared by MCP / CLI / GUI.
+Infrastructure only — the snapshot's displacement figures reuse the
+whitelisted even-keel hydrostatics chain, so no §5 entry.  The
+workspace is an explicit object (no module singleton, no wall clock —
+deterministic step ordinals per §8).
+
+| Item | Disposition | Check |
+|---|---|---|
+| w1 snapshot = whitelisted chain, exactly | box parent (L100×B20×D20): Cb 1.0 and ∇ = 40 000 m³ to 1e-12 rel; snapshot volume/cb are the hydrostatics chain's own floats (identity, not a recompute) | `test_w1_box_snapshot_exact_and_identity_with_chain` |
+| w2 tier-3 anchor: JBC analytic parent | Cb 0.859748 vs the fitted target 0.8580 — 2.0e-3 rel (gate 5e-3); ∇ 178 741.55 m³ at the 16.5 m design draft; Series 60 registers with chain identity (∇ 166 002.03 m³, Cb 0.798471) | `test_w2_*` |
+| w3 determinism + replay | two fresh workspaces, same ops → byte-identical JSON; subscriber sees exactly the replayed log (same order, same ordinals); subscription order deterministic | `test_w3_*` |
+| w4 refusals, four elements | duplicate handle (names the `_rev2` alternative, history untouched), unknown handle (lists the known ones), blank handle, non-table source, non-callable subscriber — all refuse with field/value/allowed/reason | `test_w4_*` |
+| Regression | full suite green (529 + 34 new), ruff clean | `pytest`; `uvx ruff check src tests` |
+
+## Stage 1 increment 1.2 — dual-mode CLI/MCP hull tools over the ledger (2026-11-28)
+
+The blueprint's Stage 1 second checklist item (owner-approved
+2026-11-27): the Stage 0 geometry/attitude/IGES modules become callable
+through the CLI and the MCP surface, both over the shared workspace
+ledger, with the `teaching`/`engineering` dual-mode payload contract.
+Subprocess-wrapper discipline unchanged; ARCHITECTURE.md §3.2 (handles,
+compact payloads — point arrays only in artifact files).  No §5 entry:
+every computation reuses whitelisted modules.
+
+| Item | Disposition | Check |
+|---|---|---|
+| Ledger persistence | `Workspace.save/load` with a schema tag (`openhull-workspace-v1`); the offsets grid travels INSIDE the file (summaries stay the payload), round-trip restores stations/waterlines/half-breadths exactly; missing/corrupt/foreign-schema files refuse with four elements (never silently start a fresh ledger) | `test_workspace_save_load_round_trip_carries_tables`, `test_workspace_load_refuses_garbage` |
+| CLI `hull-register` | CSV (+ moulded scales) or packaged parent at its declared anchors: Series 60 snapshot Cb 0.798471 / ∇ 166 002.03 m³ (chain identity); JBC parent Cb 0.859748 vs fitted 0.8580 (2.0e-3, gate 5e-3); duplicate handles refuse naming the `_rev2` path, history untouched | `test_register_*` |
+| CLI `hull-attitude` | trim=0 reproduces the even-keel chain (b1-calibrated gate 2e-3); two-path gate ≤ 1e-3 enforced; mesh calibre (200×80) declared inside the JSON; |trim| ≤ 3° and unknown-handle refusals four-element | `test_attitude_*` |
+| CLI `hull-lines` | true curves via the whitelisted intersection engine; mirror waterline = ONE closed loop (the Stage 0 fix, now user-facing); full points land in a `openhull-curves-v1` artifact file — the stdout JSON stays compact; bad plane tokens refuse naming the kinds | `test_lines_*` |
+| CLI `hull-iges` | registered skin → IGES entity 128, read back and rebuilt (1 entity) | `test_iges_round_trip` |
+| Dual-mode payload | `mode="teaching"` attaches plain-language notes + governing sources; engineering (default) carries NO teaching block — the compact contract is stable | `test_attitude_teaching_mode_carries_notes`, `test_lines_teaching_mode` |
+| MCP surface | 4 new tools (`openhull_hull_register/lines/attitude/iges`) subprocess-wrap the CLI; the tool listing test pins all 9; a REAL two-call flow (register → attitude → lines) shares one ledger path; without a ledger path the ephemeral per-call behaviour is DECLARED in the payload | `test_mcp_handle_flow_two_calls_share_the_ledger`, `test_mcp_ephemeral_ledger_is_declared`, `test_build_server_lists_openhull_prefixed_tools` |
+| Old-tools byte-regression | the five task-book tools' code paths untouched; their contract tests pass verbatim | `test_mcp_server.py` (unchanged tests) |
+| Regression | full suite green (529 + 50 new), ruff clean | `pytest`; `uvx ruff check src tests` |
+| Deferred to release | `skills/openhull/SKILL.md` + live-skill sync advertise the handle tools only from the next release tag (they do not exist in v1.11.0 installs) | release checklist |
+
+## Stage 1 increment 1.3 — local Web GUI v0.1 `openhull gui` (2026-11-28)
+
+The blueprint's Stage 1 third checklist item (owner-approved
+2026-11-27; plan anchors g1–g4): the offline local workbench.  Loopback
+HTTP + SSE ledger watching; Three.js r128 (MIT) VENDORED in the package
+(wheel contents verified: gui_static ships all four assets); the GUI is
+a thin view layer — every number comes from the whitelisted modules
+over the API, refusals surface §6 verbatim (g4).  No §5 entry.
+
+| Item | Disposition | Check |
+|---|---|---|
+| g1 offline assets | index/app/style served locally; the page carries ZERO external URLs; unknown asset names refuse (no arbitrary file reads); Three.js vendored, wheel-verified | `test_g1_*` |
+| g2 live sync | the server watches the ledger file (mtime+size fingerprint, 0.25 s poll) and pushes SSE `ledger_changed`; the test drives a REAL external mutation (another Workspace instance saves the file) and reads the event off the stream | `test_g2_sse_pushes_when_external_process_touches_the_ledger` |
+| g3 snapshot export | the workbench builds a single-file HTML (mesh + vendored renderer inline) via a browser download — verified interactively by the owner (browser-side); the mesh payload contract is pinned server-side | `test_api_hull_serves_snapshot_and_closed_mesh` |
+| g4 refusals verbatim | unknown handle/asset/bad route → the §6 four-element JSON, not a stack trace; `SpecValidationError` surfaces with field/value/why intact | `test_api_hull_unknown_handle_surfaces_section6_verbatim`, `test_g1_unknown_asset_refuses` |
+| API contracts | `/api/hulls` ledger list; `/api/hull/<id>` snapshot + closed-polyhedron mesh (200×80 calibre, >32k verts / ≥64k faces); `/lines` true-cut groups; `/hydrostatics` numbers are the whitelisted chain's OWN floats (identity assertion, no GUI recompute) | `test_api_*` |
+| 2D lines + panels | three-view lines canvas (body/sheer/half-breadth) drawn from true-cut curves; hydrostatics panel with a live draft slider; teaching toggle shows the shared `teaching.py` notes | server contracts above; visual check by the owner |
+| Regression | full suite green, ruff clean | `pytest`; `uvx ruff check src tests` |
+
+## Stage 1 review round — browser-perspective fixes (2026-11-28)
+
+An independent browser-perspective review of the Stage 1 increments
+found five issues; all actionable ones fixed the same day (the fifth is
+a declared Stage 2 direction, matching the reviewer's own suggestion).
+
+| Item | Disposition | Check |
+|---|---|---|
+| MIME types exact | style.css was served as `text/plain` (real browsers refuse it → the layout collapses); now style.css = `text/css`, app.js/three.min.js = `application/javascript`, pinned per asset | `test_g1_mime_types_are_exact` |
+| 2D lines aspect ratio | the three lines views stretched metres independently (a 280 m ship drew like a square tug); both axes now share ONE metres-per-pixel scale per view, drawing centred | visual (browser); the data contract unchanged |
+| Windows tab-close spam | the SSE stream caught BrokenPipe/Reset but NOT `ConnectionAbortedError` (what Windows browsers raise on tab close) → terminal spam; added | code fix (runtime behaviour) |
+| Trim slider + lines teaching cards | the workbench gains the blueprint's teaching moment: a TRIM slider (±3°) driving a new `/attitude` endpoint (whitelisted two-path chain) with ∇/LCB/VCB and the 3D waterplane TILTING live; lines teaching notes now render in teaching mode | `test_api_attitude_trim_slider_endpoint` |
+| Docs version note | docs/mcp.md now states the four hull_* tools are NOT in the v1.11.0 install (use @main or wait for the next tag) — installing the pinned tag and finding no tools was the trap | doc only |
+| Deferred (declared) | mesh-per-request caching and the duplicate waterline guard inside hull-attitude stay for Stage 2's multi-patch kernel (single hull is fast enough); 2D→3D click-highlight stays for the deeper-interaction pass | Stage 2 direction |
+| Visual pass (owner feedback: 光影/UI) — verified by SCREENSHOT loop | (i) two-tone naval paint split EXACTLY at the live waterline by a shader hook (steel grey-blue topsides / antifouling red below — the paint line follows the draft slider and the tilted waterplane); (ii) radial-gradient water plane at sane opacity (0.9 hid the whole hull at design draft → 0.42); (iii) dusk-gradient backdrop + three-point light rebalance; (iv) default view = partial-load waterline (~62 % depth) with deck capped ON and surface-lines OFF (the design-draft default sank the hull to its deck edge — everything red); (v) crease edges dimmed. Server contracts untouched; the visual loop = real browser screenshots before/after | `test_gui_server.py` 12 passed + ruff clean; screenshots in session artifacts |
+| Regression | full suite green, ruff clean | `pytest`; `uvx ruff check src tests` |
+
+## Stage 2 increment 2.1 — multi-patch hull model data kernel (2026-11-28)
+
+The blueprint's Stage 2 first checklist item begins (owner-approved
+2026-11-27; plan in the internal Stage 2 proposal): `HullModel` +
+`SurfacePatch` / `FeatureCurve` / `SymmetrySpec` per ARCHITECTURE.md
+§3.1.  Geometry data structures only — the wrapped skin is the
+ALREADY-WHITELISTED 2026-10-05 entry, so no §5 addition.  The 2.1
+promise is the BRIDGE: zero numeric drift into the proven pipeline;
+true multi-patch construction (IGES importers, chine files, fitting)
+lands in 2.2 on top of this model.
+
+| Item | Disposition | Check |
+|---|---|---|
+| h1 bridge identity | `from_offsets_table` → `to_skin_mesh` reproduces the direct pipeline's mesh EXACTLY (vertex/param arrays `array_equal`) and a waterline cut through the model mesh equals the direct cut point-for-point — the bridge is wiring, not a recompute | `test_h1_bridge_mesh_identity` |
+| h1 bridge shape | one `starboard` patch + legacy skin handle; `summary()["mesh_bridge"] == "legacy-skin"` | `test_h1_single_starboard_patch_with_legacy_skin` |
+| h2 determinism + JBC | two models from the same JBC parent → byte-identical JSON summaries; the wrapped skin carries the w2 Cb anchor untouched | `test_h2_jbc_parent_bridge_summary_deterministic` |
+| h3 feature curves | chine (C0) + sheer (C2) round-trip through `to_json`; unknown role / bad continuity / single-point / non-FeatureCurve each refuse four-element | `test_h3_*` |
+| h4 symmetry + hygiene | three modes legal, unknown mode refuses, `set_symmetry` replaces and refuses foreign objects, blank model name refuses, non-table bridge refuses, multi-patch meshing refuses naming 2.2 (never silently mesh one patch) | `test_h4_*` |
+| Regression | full suite green, ruff clean | `pytest`; `uvx ruff check src tests` |
+
+## Stage 2 increment 2.2 — C1 importers + C2 least-squares fitting (2026-11-29)
+
+The blueprint's Stage 2 second checklist item (owner-approved
+2026-11-27): external hull data reaches the data model.  Three
+in-package pieces, geometry only — no §5 entry.
+
+| Item | Disposition | Check |
+|---|---|---|
+| C1 grid CSV | generic NON-uniform offsets grid CSV (station_m + wl_<height> columns, moulded half-breadths in metres) → linear resample onto Simpson-compatible uniform grids (the DTMB-loader pattern); declared Lpp/beam VALIDATED against the table extent (a mismatch is a different ship - refuse); 6 refusal kinds (header, duplicate waterline heights, missing keel row, negative half-breadths, non-numeric cells, mismatched scales) | `test_c1_*`; the non-uniform barge imports to Cb 1.0 / ∇ = 2500 m³ exact (1e-9) |
+| C1 feature CSV | x/y/z polyline → FeatureCurve (C0 by default - an imported break is a break until proven smooth); header/point-count/numeric refusals | `test_c1_feature_curve_csv`, `test_c1_feature_curve_refuses_bad_files` |
+| C2 in-package LSQ fitter | `fit_surface_least_squares` (Piegl & Tiller A9.7 + Eqs. 9.63-9.69, implemented in-package with A2.1/A2.2 basis): WHY in-package — geomdl 5.4's `approximate_surface` was probed and found defective, deviating 14 m on a bilinear field exactly representable in the spline space (probe kept as a permanent anchor).  The near-interpolating regime is GUARDED: fewer than 2 data points per control point measured 1064 m overshoot on the Series 60 grid (19x25 probe) → refused with the four elements | `test_f1_lsq_linear_data_is_exact` (≤1e-10, any legal control count), `test_f1_lsq_guard_refuses_near_interpolating_regime` |
+| C2 declared deviation | the 10x13 probe on the Series 60 grid: knot deviation 0.3095 m DECLARED (the reduced model's own tolerance) while the dense re-cut's displacement agrees with the original chain to 0.002 % — the reduced model is the same ship within its declared tolerance; monotonicity pinned (10x13 < 9x13) | `test_f1_lsq_fit_declares_deviation`, `test_f1_lsq_more_controls_fit_better` |
+| C2 pipeline plug | the LSQ skin is an `OffsetSurface`: meshing and dense re-cut work unchanged | `test_f1_lsq_*` |
+| IGES multi-patch | `HullModel.from_iges`: every entity-128 surface becomes a patch; the official NMRI JBC archive loads (45 patches, symmetry = none as modelled); multi-patch meshing refuses naming 2.3; missing/broken files refuse | `test_f3_iges_multi_patch_loads_into_the_model` (env-gated, verified with the archive) |
+| Regression | full suite green, ruff clean | `pytest`; `uvx ruff check src tests` |
+
+## Stage 2 increments 2.3 + 2.5 — multi-patch meshing, FFD, plate unfolding, templates (2026-11-29)
+
+The blueprint's Stage 2 remaining items, pushed in one pass on the
+owner's order ("把 Stage 2 推完"): true multi-patch meshing/cutting,
+C3 free-form deformation, the initial developable-plate unfolding,
+the multihull assembly and the C6 template mechanism.  Geometry only
+— no §5 entry.
+
+| Item | Disposition | Check |
+|---|---|---|
+| In-package rational evaluation | geomdl 5.4.0's `NURBS.Surface` evaluation was probed and found DEFECTIVE on non-unit weights (a minimal rational Bezier returns mathematically impossible points — all three coordinate slots collapse to the same number; on official JBC patches clamped boundary rows evaluate outside their own control polygon, which no positive-weight rational surface can do).  Multi-patch meshes evaluate through the in-package homogeneous de Boor evaluator (Piegl & Tiller tensor products over the audited A2.1/A2.2 basis); unit-weight BSpline evaluation (the whole v1.x chain) agrees with geomdl to 1e-9 | `test_m1_in_package_evaluator_matches_geomdl_on_unit_weights`, `test_m2_geomdl_rational_evaluation_is_defective_probe_pinned` |
+| Frame discipline | the geomdl skin's control embedding is (x, height, half-breadth) while the mesh pipeline works in ship coordinates — `patch_from_offsets_skin` pre-swaps the bridge patches (and shifts modules by `dx`); IGES patches carry their ship-frame entity values verbatim; one frame everywhere downstream | `test_m9_split_skin_waterline_crosses_the_seam` (a full-length waterline over two patches as ONE chain, x 0→280 m, \|y\| max = B/2 within the declared overshoot) |
+| Model mesh assembly | `assemble_model_mesh` evaluates every patch on its own clamped parameter domain and assembles all symmetry images (port mirror exact to 1e-12; multihull = demihull + mirrored demihull at ±y_offset, offset > 0 guarded — 0 would self-collide); the plane cut chains per-triangle segments ACROSS patches by position-keyed stitching | `test_m7_port_starboard_mirror_is_exact`, `test_m8_multihull_assembles_two_demihulls_and_cuts_both`, `test_m9`/`test_m10` |
+| Volume | `model_mesh_volume` (divergence theorem) is exact on a closed six-patch box (24.000000 vs L·B·H, 1e-12) and REFUSES on an open envelope (four elements) — the six-face box with one face removed measured 72 open edges and was caught | `test_m3_closed_box_volume_is_exact`, `test_m5_open_envelope_refuses_volume` |
+| Official JBC IGES, measured + declared (upgrades the w2-era "scale/axis not anchored" note) | the archive's own Description PDF pins units = mm and model scale 1:40 ("JBC (Lppm = 7.000 m)"; L.W.L. 412.5 mm = 16.5 m design draft — both match the task book exactly); measured beam ±562.5 mm = 45.0 m full scale, z max 630.4 mm; the 45 patches partition the visible hull+deck area (17.46 m² model total ≈ visible area) BUT the boundaries do not stitch into a watertight envelope (exact seams exist — minimum neighbour gap 0.000000 mm on the flat-bottom halves — yet the overall boundary-neighbour median is 13.9 mm model scale = 0.55 m full scale) → enclosed volume unavailable, L.W.L. 412.5 mm waterline fragments into ≥2 chains; TRUE waterline extraction from THIS file needs seam reconstruction beyond the file's information content | `TestJbcIgesMultiPatch` (env-gated, verified with the archive) |
+| Closed-loop length fix | `_finalize` counted a closed curve's length WITHOUT its closing segment (the multi-patch round exposed it): closed curves now report the full perimeter; open curves unchanged; the only prior length assertion was a two-run equality (both sides shift equally, still passes) | `test_m4_box_plane_cuts_close_exactly` (perimeter = 2(L+B) etc. to 1e-12) |
+| C3 FFD lattice | trivariate clamped-uniform control box (Sederberg & Parry convention) over the audited A2.1/A2.2 basis; identity exact (0.0), affine control moves reproduce the affine map to 2e-16 with the closed-box volume scaling by \|det J\| (24 → 26.4 m³ for det 1.1), the pure shear x→x+0.3·z conserves volume to 2e-14 (the plan's volume-conservation anchor; an asymmetric bulge measurably changes it, measured −0.96 m³) | `test_f1`–`test_f4` |
+| FFD model level | control-point-level transform: exact for affine moves (4e-16 vs the vertex map); the classical DECLARED approximation otherwise (non-affine bulge deviation measured at model scale, test-bounded 1e-4..0.5 m); rational (IGES) patches refuse — moving control points while keeping weights is not the rational surface's image | `test_f5_model_level_affine_is_exact_non_affine_declared`, `test_f6_rational_patch_refuses_at_model_level` |
+| Plate unfolding | developability diagnostic = normal drift of adjacent quads ALONG the rulings (developable ⇒ float noise 2e-8 rad; a sphere drifts 0.035 rad/quad and is refused with the four elements); the two-circle triangle unfolding places every point from in-quad distances with min-turn / min-diagonal tie-breaks; the cylinder and the prismatic hard-chine boat's V-bottom + flared side panels unfold with area differences 1.9e-16–5.7e-16 and diagonal residuals ≤1.9e-15, every grid edge length preserved | `test_u1`–`test_u7`; the milestone chain (C1 chine CSV → C0 FeatureCurve → panels → unfold) closes in `test_u2_chine_boat_milestone_chain` |
+| C6 template mechanism | parent (Series 60 / JBC, both §5-registered) → affine mother-ship scaling → Lackenby onto the requested Cb/LCB → bridge model; achieved Cb 0.75 reached within 1e-4 and measured independently on the carried table; LCB 2.0 % reached within the transform's own tolerance (achieved 2.0026, declared); builds byte-deterministic; unknown parents refuse naming the parent registry | `test_t1`–`test_t7` |
+| Regression | full suite green, ruff clean | `pytest`; `uvx ruff check src tests` |
+
+## Stage 2 increment 2.4 — multi-ship-type dimension statistics (2026-11-29)
+
+Unblocked the same day: the owner-approved data source was already in
+the local knowledge base (林焰《船舶设计原理》第4版 §4.3 — INDEX §13
+had it booked).  Page-verified BEFORE coding (the §5-first rule):
+OCR vs original scan pages read side by side, ZERO transcription
+errors on every registered table.  §5 entry 2026-11-29 (EN+ZH) first,
+implementation second — the bulk-carrier sizing chain untouched.
+
+| Item | Disposition | Check |
+|---|---|---|
+| Page verification | Table 4-3 (η_DW, 22 types, 书页103/PDF p113), Table 4-5 (Cb=A−B·v/√L, 13 coefficient rows, 书页109/p119), Table 4-6 (L/B + B/d, 24 types, 书页109–110/p119–120), Table 4-1 (Cb–Fn pairing, 书页99/p109) all read against the original pages; per-type dimension regressions verified on 书页108/p118 (complete sets only).  CORRECTED in the same-day review round: the bulk-carrier draft exponent is d = 0.0441·L^1.051 (first transcribed 1.031 — a 10.4 % draft error at 100k t, caught by the cross-agent review and re-verified at 350 DPI), and the earlier "print defect" note on Table 4-1 Fn=0.38 was RETRACTED (the 350-DPI re-read shows the book prints 0.56~0.58 cleanly; that column feeds no code) | renders archived under _probe_gui/pagcore (internal) |
+| §5 registration | AGENTS.md §5 + AGENTS_zh.md §5 entry 2026-11-29: the four tables + the regression sets with book page numbers and applicability notes; bands declared GUIDANCE (advisory report), not acceptance limits | the §5-first rule honoured (tables entered before any code) |
+| `openhull.ship_types` registry | 24 type ids with exact (L/B, B/d) bands + 22 η_DW rows (2 declared absent: twin-hull passenger, sub-1000 TEU feeder); 13-row Cb-speed formula registry with per-family v/√L band guards (L converted m→ft per the book's note, declared); Cb-Fn pairing lookup banded Fn ≥ 0.3; per-type DW regression suggestions (3 complete sets) with deadweight-band guards | `test_y1_registry_transcribes_the_book_exactly` (equality pins on 11 ratio rows + 4 η_DW rows), `test_y3`/`test_y4`, `test_y5`, `test_y8` |
+| Advisory fit report | `type_fit_report` flags in-band/out-of-band per ratio (JBC 280×45×16.5 lands inside the double-hull bulk-carrier bands; L/B 2.0 barge FLAGS out without refusing); wired into `build_template(..., ship_type=...)` (unknown ids refuse) | `test_y6_fit_report_is_advisory`, `test_y7_template_wiring_attaches_the_fit_report` |
+| Bulk-carrier chain drift | NONE: spec/main_dimensions/weight_balance untouched — the multi-type capability is additive (registry + template advisory report) | full suite: every pinned anchor byte-identical |
+| Regression | full suite green, ruff clean | `pytest`; `uvx ruff check src tests` |
+
+## Stage 2 review round — cross-agent findings fixed (2026-11-29)
+
+The owner routed the Stage 2 work through a second agent for review;
+its five substantive findings were re-verified hands-on (all
+confirmed, one WORSE than reported) and fixed the same session, plus
+two declaration corrections on the textbook transcription.  A NEW
+declared limitation surfaced during the fix verification (conforming
+boundaries, below).
+
+| Finding | Fix | Check |
+|---|---|---|
+| P0-1 mirrored-winding volume cancellation | `assemble_model_mesh` reverses each mirrored image's triangle winding (the y-negation alone mirrored the ORIENTATION too; port half turned inside out and the divergence sums cancelled) | `test_m12_mirror_winding_volume_is_exact`: the two-box catamaran now integrates 48.0 exact (measured 0.000000 before) |
+| P0-2 non-square grid re-indexing | `ModelMesh.grid_shapes` records (rows, cols) per image at assembly; `cut_model_plane`/`image_grid` use the recorded shapes (sqrt-count guessing deleted); meshes without shapes refuse naming `to_model_mesh` | `test_m13_non_square_grid_cuts_exact`: nu=8/nv=3 waterline perimeter 12.0 exact (was silent garbage: 36.375 m + 12 phantom curves); nu=5/nv=3 station 14.0 exact (was a raw ValueError crash) |
+| P0-3 draft exponent transcription | book prints d = 0.0441·L^1.051 (350-DPI re-read of the archived page); first transcription 1.031 corrected in `ship_types.py` + AGENTS.md §5 (EN+ZH) + the test anchor; a 100k t bulk carrier's suggested draft moves 12.86 → 14.36 m | `test_y8` pins the 1.051 formula equality |
+| print-defect retraction | the earlier "Table 4-1 Fn=0.38 prints 0.56~0.38" note was the initial 110-DPI OCR pass misreading; the 350-DPI re-read shows the book prints 0.56~0.58 cleanly — declaration RETRACTED in §5 (EN+ZH) and the module docstring (that Cp column feeds no code, so no numeric impact) | AGENTS.md §5 correction note |
+| P1-1 unfold without its gate | `unfold_panel` runs `panel_curvature` INSIDE (new `ruling` argument, refused before any placement); the 2-D shoelace now splits quads on the SAME b–d diagonal as the 3-D sum, per-triangle absolute values | `test_u3_sphere_is_refused_inside_unfold` (a sphere used to flatten with a 0.00e+00 area report); the cylinder/boat anchors keep their exact areas under the unified split |
+| P1-2a resample peak loss | the returned table's beam is the SOURCE table's widest offset; when the linear resample clips the peak by > 1% (declared tolerance), the loader refuses | `test_c1_peak_station_survives_resampling` (measured: declared 20.0 m → returned 18.4 m before; now refuses, and a 31-station resample that lands on the peak keeps 20.0) |
+| P1-2b FFD scalar loops | batched A2.1/A2.2 (closed-form span on the uniform clamped knots + vectorised recursion with real knot gathers) and one einsum tensor contraction | identity exact 0.0, affine 8.9e-16, shear-volume conservation and model-level agreement unchanged (test f1–f8 green); 97 686-vertex mesh (200×80) deforms in 0.040 s |
+| hull_templates stale docstring | the "statistics BLOCKED" paragraph replaced by the shipped ship_type= advisory-report description | module reads consistently |
+| NEW declared limitation: conforming boundaries | the divergence volume requires adjacent patches to meet at the same boundary NODE positions (matching boundary densities); a 200×80 six-face box whose neighbours sample the shared edge at different densities measured 1680 open edges and was REFUSED — honest guard, documented in `model_mesh_volume` | refusal behaviour itself is the anchor; conforming assemblies (nu=nv boxes, catamaran, split skin) integrate exactly |
+| Regression | full suite green, ruff clean | `pytest`; `uvx ruff check src tests` |
 
 ## v1.9.0 — selectable resistance method
 
@@ -952,7 +1158,7 @@ packaged Series 60 parent (Lpp 280 m, B 45 m), default mesh 400x160.
 ## Reproducing
 
 ```bash
-uv run pytest                        # 529 tests (optional-extra tests skip when the extra is absent)
+uv run pytest                        # 668 tests (the JBC archive tests run when OPENHULL_JBC_IGES_ARCHIVE is set; optional-extra tests skip when the extra is absent)
 uv run openhull run examples/taskbook_bulk_carrier.yaml --csv > table.csv
 ```
 

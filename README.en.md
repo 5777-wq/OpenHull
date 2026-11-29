@@ -4,11 +4,12 @@
 
 **Design the shell that carries it all.**
 
-An open-source, agent-orchestrated parametric ship preliminary-design
-toolchain: from a task book to principal dimensions, hydrostatics,
-IS Code stability, resistance & propulsion, propeller design,
-seakeeping, drawings and a design report — with **every number
-traceable to a formula whitelist**.
+An AI-first, white-box open-source naval-architecture engineering suite
+(v1.11.0 shipped, evolving toward OpenHull 2.0 dual-mode teaching &
+production platform): from a task book to principal dimensions,
+hydrostatics, IS Code stability, resistance & propulsion, propeller
+design, seakeeping, B-spline hull surfaces, IGES/DXF exports, and a
+design report — with **every number traceable to a formula whitelist**.
 
 [![tests](https://github.com/5777-wq/OpenHull/actions/workflows/tests.yml/badge.svg)](https://github.com/5777-wq/OpenHull/actions/workflows/tests.yml)
 [![release](https://img.shields.io/github/v/release/5777-wq/OpenHull)](https://github.com/5777-wq/OpenHull/releases)
@@ -39,7 +40,7 @@ runs the whole preliminary-design chain and produces:
 | design space | ratio-grid scan with per-stage refusal records and a Pareto front |
 | seakeeping | textbook natural periods & resonance verdicts; zero-speed RAOs via capytaine (optional) |
 | speed loss | Kwon's method (Beaufort, wave direction, loading condition) |
-| deliverables | lines plans (optional dense surface re-cut), layered DXF, charts, Chinese Markdown design report |
+| deliverables | lines plans (B-spline surface + planar intersection), IGES 128 I/O, layered DXF, charts, Chinese Markdown design report |
 
 Sample outputs (report, curves chart, GA schematic, DXF, CSV) are
 committed under
@@ -51,7 +52,7 @@ regenerates all of them.
 Install the CLI (pinned to the release tag — reproducible, auditable):
 
 ```bash
-uv tool install "git+https://github.com/5777-wq/OpenHull@v1.9.0"
+uv tool install "git+https://github.com/5777-wq/OpenHull@v1.11.0"
 openhull run examples/taskbook_bulk_carrier.yaml
 # optional seconds-level preflight of all guard bands:
 openhull check examples/taskbook_bulk_carrier.yaml
@@ -112,7 +113,8 @@ Prefer MCP? Since v1.7.0 OpenHull ships an MCP server (`openhull-mcp`,
 stdio): register it once and Codex, ZCode, Claude, DeepSeek or any
 MCP-capable harness can call the same tools (preflight, full design
 chain, dimension scans, RAOs). Install and per-harness snippets:
-[docs/mcp.md](docs/mcp.md).
+[docs/mcp.md](docs/mcp.md); 2.0 protocol specification:
+[docs/mcp-contract.md](docs/mcp-contract.md).
 
 ## The discipline
 
@@ -120,12 +122,14 @@ chain, dimension scans, RAOs). Install and per-harness snippets:
    its source is listed in [AGENTS.md §5](AGENTS.md) — amended before
    the code, transcriptions verified against page images of the
    source.
-2. **Acceptance by numbers.** Book worked examples, independent-path
-   cross-checks and public benchmarks pin every feature — 505 tests
-   (marked skips without the optional extras),
-   full record in [VALIDATION.md](VALIDATION.md).
-3. **Declared approximations.** Wall-sided decks, damping ranges,
-   suppressed degrees of freedom: stated where they live.
+2. **Three-tier verification, acceptance by numbers.** Closed-form
+   solids, independent-path cross-checks and public benchmarks pin
+   every feature — 668 collected tests (marked skips without optional
+   extras), full record in [VALIDATION.md](VALIDATION.md).
+3. **Declared approximations & cleanroom MIT compliance.** Wall-sided
+   decks, damping ranges, fitting tolerances and suppressed degrees of
+   freedom are stated explicitly; all code adheres strictly to
+   cleanroom open-source provenance.
 4. **The tool reports; the naval architect decides.** Whether a
    resonance band or a criterion vetoes a design is professional
    judgement, kept human on purpose.
@@ -142,11 +146,24 @@ chain, dimension scans, RAOs). Install and per-harness snippets:
 | KCS speed loss (published comparison) | speed ratio f_w 0.929 vs 0.932 |
 | Holtrop-Mennen 1982 paper worked example | all twenty printed quantities reproduced (R_total 1793.26 kN, P_E 23063 kW) |
 
+## Towards OpenHull 2.0 (Dual Modes & Local 3D Workbench)
+
+OpenHull is evolving from v1.11.0 into an **AI-first, dual-mode
+naval-architecture engineering platform** where one verified core
+drives `MCP + CLI + Offline Local Web GUI (openhull gui)`, supporting
+both **Teaching & Apprentice Mode** (learn ship design from zero) and
+**Engineering & Production Mode**:
+
+- [ROADMAP.md](ROADMAP.md) — Stage 0–4 milestones and commercial capability parity matrix
+- [ARCHITECTURE.md](ARCHITECTURE.md) — five-layer stack, multi-patch `HullModel`, workspace handles and `AuditTrace` contracts
+- [docs/mcp-contract.md](docs/mcp-contract.md) — AI-first MCP handle & self-correcting error contract
+
 ## Documentation
 
 - [Website (Chinese portal)](https://openhull.pages.dev/) — the project website
 - [Documentation site](https://5777-wq.github.io/OpenHull/) — quick
-  start & methods in Chinese, reference pages in English
+  start, MCP specs & methods
+- [ARCHITECTURE.md](ARCHITECTURE.md) & [ROADMAP.md](ROADMAP.md) — 2.0 architecture and roadmap
 - [VALIDATION.md](VALIDATION.md) — the full acceptance record,
   item by item
 - [CHANGELOG.md](CHANGELOG.md) — release history
@@ -155,8 +172,9 @@ chain, dimension scans, RAOs). Install and per-harness snippets:
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a PR: formula
 sources go through the whitelist process, transcriptions are
-page-verified against the source, and acceptance is numerical. Bug
-reports and formula-source proposals have dedicated issue templates.
+page-verified against the source, code obeys cleanroom MIT rules, and
+acceptance is numerical. Bug reports and formula-source proposals have
+dedicated issue templates.
 
 ## License
 
@@ -172,7 +190,7 @@ If OpenHull contributes to your research, please cite it via
   author       = {5777-wq},
   title        = {OpenHull: agent-orchestrated parametric ship
                   preliminary design},
-  version      = {1.9.0},
+  version      = {1.11.0},
   year         = {2026},
   url          = {https://github.com/5777-wq/OpenHull}
 }

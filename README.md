@@ -4,9 +4,10 @@
 
 **Design the shell that carries it all.**
 
-由 AI 智能体编排的开源参数化船舶初步设计工具链：写一份任务书，自动
-完成主尺度、静水力、IS Code 稳性、阻力与推进、螺旋桨设计、耐波性、
-失速估算，直到图纸与中文设计报告；每个数字都能溯源到公式白名单。
+面向 AI、白盒可溯源的开源船舶与海洋工程工具链（v1.11.0 已发布，正演进至
+OpenHull 2.0 教学/工程双模式全能平台）：写一份任务书，自动完成主尺度、
+静水力、IS Code 稳性、阻力与推进、螺旋桨设计、耐波性、失速估算、B 样条曲面
+与 IGES/DXF 导出，直到中文设计报告；**每个数字都能溯源到公式白名单**。
 
 [![tests](https://github.com/5777-wq/OpenHull/actions/workflows/tests.yml/badge.svg)](https://github.com/5777-wq/OpenHull/actions/workflows/tests.yml)
 [![release](https://img.shields.io/github/v/release/5777-wq/OpenHull)](https://github.com/5777-wq/OpenHull/releases)
@@ -36,7 +37,7 @@
 | 设计空间 | 主尺度比网格扫描：逐级拒绝记录 + 帕累托前沿 |
 | 耐波性 | 书内公式固有周期与谐摇判定；可选 capytaine 零航速 RAO |
 | 失速 | Kwon 方法（蒲福风级、浪向、装载状态） |
-| 交付物 | 型线图（可选曲面加密剖切）、分层 DXF、图表、中文 Markdown 设计报告 |
+| 交付物 | 型线图（B 样条曲面 + 通用平面求交）、IGES 128 读写、分层 DXF、图表、中文设计报告 |
 
 样例成果（报告、曲线图、总布置图、DXF、CSV）已提交在
 [examples/demo_outputs](examples/demo_outputs)——一条命令即可全部重新生成。
@@ -46,7 +47,7 @@
 安装命令行工具（锁定发布标签，可复现、可审计）：
 
 ```bash
-uv tool install "git+https://github.com/5777-wq/OpenHull@v1.9.0"
+uv tool install "git+https://github.com/5777-wq/OpenHull@v1.11.0"
 ```
 
 跑通仓库自带的旗舰示例（JBC 基准船锚定的 15 万载重吨级 Capesize
@@ -107,17 +108,18 @@ AI 智能体（ZCode、Claude Code 等），它会自己安装工具、写好任
 不用技能格式？v1.7.0 起还提供 **MCP 服务器**——Codex、ZCode、Claude、
 DeepSeek 等任何支持 MCP 的 harness，把 `openhull-mcp` 注册成 stdio
 服务器即可调用同一套工具（预检、全链设计、扫描、RAO）。安装与各
-harness 的配置片段见 [docs/mcp.md](docs/mcp.md)。
+harness 的配置片段见 [docs/mcp.md](docs/mcp.md)，2.0 协议契约见
+[docs/mcp-contract.md](docs/mcp-contract.md)。
 
 ## 工程纪律
 
 1. **白名单先行。** 经验公式先在 [AGENTS.md §5](AGENTS.md) 立账，
    再动手实现；改章程在前、改代码在后，转录对照原书页面核验。
-2. **验收靠数字。** 书内算例、独立路径互检、公开基准船钉住每一个
-   功能；505 项测试（未装可选扩展时个别用例自动跳过），逐条记录见
-   [VALIDATION.md](VALIDATION.md)。
-3. **近似必须声明。** 直壁甲板、阻尼区间、被约束的自由度：假定写在
-   哪里，就声明在哪里。
+2. **三层验证、靠数字说话。** 解析闭式真值、双路径互检、公开基准船
+   钉住每一个功能；当前主线已收编 668 项测试（未装可选扩展时个别
+   用例自动跳过），逐条记录见 [VALIDATION.md](VALIDATION.md)。
+3. **声明式近似与洁净室 MIT 合规。** 直壁甲板、阻尼区间、拟合容差等
+   假定写明边界；公开代码严格遵守洁净室开源来源纪律。
 4. **工具报告，工程师拍板。** 谐摇区是否规避、衡准是否否决方案，
    这是船舶工程师的专业判断，工具有意保留给人。
 
@@ -133,18 +135,30 @@ harness 的配置片段见 [docs/mcp.md](docs/mcp.md)。
 | KCS 波浪失速互检（公开对比） | 速比 f_w 0.929 vs 0.932 |
 | Holtrop-Mennen 1982 论文算例 | 20 个印刷量全部逐位复现（总阻力 1793.26 kN、有效功率 23063 kW）|
 
+## 走向 OpenHull 2.0（双模式与本地 3D 工作台）
+
+OpenHull 正在从 v1.11.0 演化为覆盖教学与生产全周期的 **AI 原生
+船舶工程平台**——同一套确定性内核驱动 `MCP + CLI + 离线本地 Web
+GUI（openhull gui）`，并支持 **教学/实训模式（从零学会造船）** 与
+**工程/生产模式**。详见：
+
+- [ROADMAP.md](ROADMAP.md) — Stage 0–4 分阶段路线图与商业能力对标总表
+- [ARCHITECTURE.md](ARCHITECTURE.md) — 五层架构、`HullModel` 多片 3D 内核、Workspace 句柄与 `AuditTrace` 设计契约
+- [docs/mcp-contract.md](docs/mcp-contract.md) — 面向外部 AI Harness 的 MCP 契约规范
+
 ## 文档与链接
 
 - [官网（中文门户）](https://openhull.pages.dev/) — 项目主页
-- [文档站](https://5777-wq.github.io/OpenHull/) — 快速上手与方法说明（中文）、参考页（英文）
+- [文档站](https://5777-wq.github.io/OpenHull/) — 快速上手、MCP 规范与方法说明
+- [ARCHITECTURE.md](ARCHITECTURE.md) & [ROADMAP.md](ROADMAP.md) — 2.0 系统架构与路线图
 - [VALIDATION.md](VALIDATION.md) — 完整验收记录，逐条含数字
 - [CHANGELOG.md](CHANGELOG.md) — 版本历史
 
 ## 参与贡献
 
 提 PR 前请先读 [CONTRIBUTING.md](CONTRIBUTING.md)：公式来源走白名单
-流程、转录对照原书页核验、验收必须带数字。缺陷报告与公式来源提案
-均有专用 Issue 模板。
+流程、转录对照原书页核验、严守洁净室 MIT 合规、验收必须带数字。
+缺陷报告与公式来源提案均有专用 Issue 模板。
 
 ## 许可证
 
@@ -159,7 +173,7 @@ harness 的配置片段见 [docs/mcp.md](docs/mcp.md)。
   author       = {5777-wq},
   title        = {OpenHull: agent-orchestrated parametric ship
                   preliminary design},
-  version      = {1.9.0},
+  version      = {1.11.0},
   year         = {2026},
   url          = {https://github.com/5777-wq/OpenHull}
 }
