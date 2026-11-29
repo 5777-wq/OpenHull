@@ -412,9 +412,13 @@ def tool_hull_register(
 ) -> str:
     """Register a hull under a hull_id handle in the shared ledger.
 
-    Two sources, exactly one: ``table_csv`` — an offsets CSV text with
-    ``lpp``/``beam``/``draft`` (moulded scales, m) — or ``parent`` — a
-    packaged parent name (``series60_digitised`` | ``jbc_analytic``).
+    Two sources, exactly one: ``table_csv`` — an offsets CSV text — or
+    ``parent`` — a packaged parent name (``series60_digitised`` |
+    ``jbc_analytic``).  Two CSV formats: the DTMB format needs
+    ``lpp``/``beam``/``draft`` (moulded scales, m); the SELF-DESCRIBING
+    grid format (``station_m`` + ``wl_<height>`` columns) DERIVES its
+    scales from the data — pass ``draft`` (m) to declare the design
+    draft when the grid tabulates above it, leave the scales out.
     Output: the immutable snapshot JSON (Lpp/B/draft/displacement/Cb).
     Handles persist ONLY inside the ``workspace`` ledger path — pass the
     SAME path to hull_lines/hull_attitude/hull_iges of the same session;
@@ -430,8 +434,17 @@ def tool_hull_register(
         if table_csv:
             csv_path = Path(tmp) / "table.csv"
             csv_path.write_text(table_csv, encoding="utf-8")
-            argv += [str(csv_path), "--lpp", str(lpp), "--beam", str(beam),
-                     "--draft", str(draft)]
+            argv.append(str(csv_path))
+            # the scales are DECLARATIONS: only pass what was actually
+            # given (0.0 is the "not given" default, NOT a value — the
+            # grid format derives its scales, the DTMB format refuses
+            # without them)
+            if lpp:
+                argv += ["--lpp", str(lpp)]
+            if beam:
+                argv += ["--beam", str(beam)]
+            if draft:
+                argv += ["--draft", str(draft)]
         elif parent:
             argv += ["--parent", parent]
         run = _run_cli(argv, cwd=Path(tmp), timeout_s=timeout_s)
@@ -522,8 +535,8 @@ def tool_hull_template(
     beam: float,
     draft: float,
     hull_id: str,
-    cb: float = 0.0,
-    lcb_pct: float = 0.0,
+    cb: float | None = None,
+    lcb_pct: float | None = None,
     ship_type: str = "",
     label: str = "",
     workspace: str = "",
@@ -534,14 +547,16 @@ def tool_hull_template(
     ``parent``: a registered template parent (``series60`` | ``jbc``).
     The build stretches the parent onto ``lpp``/``beam``/``draft`` (m)
     by the classical mother-ship method, then Lackenby-transforms onto
-    ``cb`` / ``lcb_pct`` when given (one or neither — the transform
-    refuses its own out-of-band requests).  ``ship_type`` (optional):
-    a registered ship_types id — the build then carries the ADVISORY
-    statistical fit report (L/B, B/d vs the textbook bands; flags,
-    never refuses).  Output: the snapshot JSON + the full declaration
-    (parent provenance, Lackenby achieved-vs-requested, type fit).
-    Handles persist ONLY inside the ``workspace`` ledger path; with
-    ``workspace`` empty the ledger is ephemeral for this call.
+    ``cb`` / ``lcb_pct`` when given (``None`` = not requested; a given
+    ``0.0`` IS a value — ``lcb_pct=0.0`` moves the LCB to midship, and
+    the transform refuses its own out-of-band requests).
+    ``ship_type`` (optional): a registered ship_types id — the build
+    then carries the ADVISORY statistical fit report (L/B, B/d vs the
+    textbook bands; flags, never refuses).  Output: the snapshot JSON
+    + the full declaration (parent provenance, Lackenby
+    achieved-vs-requested, type fit).  Handles persist ONLY inside the
+    ``workspace`` ledger path; with ``workspace`` empty the ledger is
+    ephemeral for this call.
     """
     with tempfile.TemporaryDirectory(prefix="openhull_mcp_hull_") as tmp:
         ws_path = _workspace_arg(workspace, tmp)
@@ -549,9 +564,9 @@ def tool_hull_template(
                 "--lpp", str(lpp), "--beam", str(beam),
                 "--draft", str(draft), "--hull-id", hull_id,
                 "--workspace", ws_path]
-        if cb:
+        if cb is not None:
             argv += ["--cb", str(cb)]
-        if lcb_pct:
+        if lcb_pct is not None:
             argv += ["--lcb-pct", str(lcb_pct)]
         if ship_type:
             argv += ["--ship-type", ship_type]

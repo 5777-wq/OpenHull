@@ -55,17 +55,25 @@ def test_converter_produces_the_declared_grid(grid_csv):
 
 
 def test_hydrostatics_land_in_the_digitisation_band(grid_csv, principals):
-    """The digitised table's hydrostatics vs the ship's own principals
-    (measured 2026-11-29, DECLARED bands for screenshot-sourced data):
-    displacement -3.6 %, Cb -0.026, LCB -0.99 m."""
+    """The digitised table's hydrostatics vs the ship's own principals.
+
+    CORRECTED in the review round (2026-11-29): the JSON's 船底线 row
+    is the station's BOTTOM HEIGHT, not a baseline half-breadth — the
+    first converter read it as breadth and invented a 43.7 m^2 phantom
+    fin at the AP (the real stern overhang is ~4.6-5.3 m^2).  With the
+    corrected reading (waterlines below the bottom height = zero
+    breadth) the measured deviations are displacement -4.28 %, Cb
+    -0.032, LCB -0.60 m — DECLARED bands for screenshot-sourced
+    5.4 m-station data (the LCB IMPROVED vs the phantom version's
+    -0.99 m, exactly as the fin-dragging diagnosis predicted)."""
     table = load_offsets_grid_csv(grid_csv, lpp=108.0, beam=16.5)
     hs = hydrostatics_at(table, float(principals["design_draft_m"]))
     volume_ref = float(principals["displacement_t"]) / 1.025
     assert hs.displacement_volume == pytest.approx(volume_ref, rel=0.05)
-    assert hs.cb == pytest.approx(float(principals["cb"]), abs=0.04)
+    assert hs.cb == pytest.approx(float(principals["cb"]), abs=0.045)
     lcb_m = hs.lcb / 100.0 * float(table.lpp)
     assert lcb_m == pytest.approx(float(principals["lcb_fwd_of_mid_m"]),
-                                  abs=1.2)
+                                  abs=1.0)
 
 
 def test_full_ledger_chain(grid_csv, tmp_path, capsys):

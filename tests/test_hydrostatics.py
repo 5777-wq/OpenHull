@@ -28,6 +28,7 @@ from openhull import (
     jbc_parent_offsets,
     simpson,
     trapezoid,
+    waterplane,
 )
 
 LPP, BEAM, DRAFT = 280.0, 45.0, 16.5
@@ -287,3 +288,23 @@ def test_nonpositive_density_refuses(jbc):
     with pytest.raises(SpecValidationError) as excinfo:
         hydrostatics_at(table, DRAFT, density=0.0)
     assert excinfo.value.field == "density"
+
+
+def test_risen_bottom_zero_baseline_does_not_crash():
+    """The review round's crash probe: a table whose baseline row is
+    all zeros (a risen-bottom ship, e.g. the digitised 116.6 m
+    counter stern) used to ZeroDivision at the keel-waterplane LCF.
+    The degenerate waterplane is now DECLARED zero and the chain at a
+    real draft stays whole."""
+    stations = np.linspace(0.0, 100.0, 11)
+    waterlines = np.array([0.0, 2.0, 4.0, 6.0, 8.0])
+    y = np.zeros((11, 5))
+    y[:, 1:] = 3.0                     # no hull below z = 0 anywhere
+    table = OffsetsTable(lpp=100.0, beam=6.0, stations=stations,
+                         waterlines=waterlines, half_breadths=y)
+    aw, lcf, ix, iyf = waterplane(table, 0.0)
+    assert aw == 0.0 and lcf == 0.0 and ix == 0.0 and iyf == 0.0
+    hs = hydrostatics_at(table, 8.0)
+    # the wedge below z = 2 (linear 0 -> 3 m breadth) integrates to
+    # 4200 m^3 total: 600 (wedge) + 3600 (the full box 2..8)
+    assert hs.displacement_volume == pytest.approx(4200.0, rel=1e-9)

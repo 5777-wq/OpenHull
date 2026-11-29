@@ -1562,13 +1562,16 @@ def _run_hull_register(args) -> int:
             table = load_offsets_grid_csv(
                 args.csv, lpp=args.lpp, beam=args.beam)
             if args.draft is not None:
+                # the grid may tabulate ABOVE the design draft (deck-
+                # region waterlines); the declaration must sit inside
+                # the tabulated range, not coincide with its top
                 top = max(float(v) for v in table.waterlines)
-                if abs(top - args.draft) > 1e-6 * max(args.draft, 1.0):
+                if not 0.0 < args.draft <= top:
                     raise RuntimeError(
-                        f"--draft {args.draft} disagrees with the "
-                        f"grid's deepest waterline ({top:.3f} m); the "
-                        f"grid format derives its scales from the "
-                        f"data - check the units or the file.")
+                        f"--draft {args.draft} is outside the grid's "
+                        f"tabulated range (0, {top:.3f} m]; the "
+                        f"snapshot's displacement would be evaluated "
+                        f"where the offsets carry no shape.")
         else:
             missing = [k for k, v in (("lpp", args.lpp), ("beam", args.beam),
                                       ("draft", args.draft)) if v is None]
@@ -1582,7 +1585,8 @@ def _run_hull_register(args) -> int:
         table = _resolve_parent(args.parent)
     ws = (Workspace.load(args.workspace)
           if Path(args.workspace).is_file() else Workspace())
-    snap = ws.register_hull(table, args.hull_id, label=args.label)
+    snap = ws.register_hull(table, args.hull_id, label=args.label,
+                            draft=args.draft)
     target = ws.save(args.workspace)
     print(json.dumps({
         "ok": True,

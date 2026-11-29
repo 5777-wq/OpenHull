@@ -336,6 +336,68 @@ def test_hull_template_unknown_parent_refuses(tmp_path, capsys):
     assert "ship_type" in err
 
 
+def test_register_grid_explicit_draft_within_tabulated_range(
+        tmp_path, capsys):
+    """The review round's third finding: a grid that tabulates ABOVE
+    the design draft (deck-region waterlines) registers with the
+    EXPLICIT draft - the snapshot's displacement is evaluated there,
+    not at the deepest waterline; a draft outside the grid refuses."""
+    ws = tmp_path / "ws.json"
+    code, doc, _ = _run_cli(
+        capsys, "hull-register", _grid_csv(tmp_path),
+        "--hull-id", "box7", "--draft", "10.0", "--workspace", str(ws))
+    assert code == 0 and doc["ok"] is True
+    snap = doc["snapshot"]
+    assert snap["draft_m"] == pytest.approx(10.0)
+    assert snap["volume_m3"] == pytest.approx(100.0 * 20.0 * 10.0,
+                                               rel=1e-9)
+    code, _doc, err = _run_cli(
+        capsys, "hull-register", _grid_csv(tmp_path),
+        "--hull-id", "box9", "--draft", "13.0",
+        "--workspace", str(tmp_path / "ws3.json"))
+    assert code == 3 and "tabulated range" in err
+
+
+def test_mcp_hull_template_lcb_zero_is_a_value():
+    """The review round's MCP finding: lcb_pct=0.0 (LCB to midship)
+    is a REQUEST, not an omission - the wrapper must pass it through
+    (it used to be swallowed by the truthiness check, leaving
+    transform=None).  Two sides pin the semantics: a zero request
+    reaches the transform (which honestly refuses the s60's 2.5 %-to-
+    0 move as out-of-band), and a small in-band request succeeds."""
+    pytest.importorskip("mcp")
+    from openhull.mcp_server import tool_hull_template
+    doc = json.loads(tool_hull_template(
+        parent="series60", lpp=180.0, beam=30.0, draft=9.0,
+        hull_id="mid_lcb", lcb_pct=0.0))
+    assert doc["ok"] is False
+    assert "delta x_b" in json.dumps(doc)      # the 0.0 REACHED the CLI
+    doc = json.loads(tool_hull_template(
+        parent="series60", lpp=180.0, beam=30.0, draft=9.0,
+        hull_id="near_lcb", lcb_pct=1.5))
+    assert doc["ok"] is True
+    report = doc["result"]["declaration"]["template"]["transform"]
+    assert report["achieved"]["lcb_pct_lpp"] == pytest.approx(1.5,
+                                                              abs=5e-3)
+
+
+def test_mcp_hull_register_grid_csv_without_scales():
+    """The review round's MCP finding: the self-describing grid CSV
+    registers WITHOUT lpp/beam/draft (the wrapper used to force
+    --lpp 0.0 --beam 0.0 --draft 0.0 onto the CLI, refusing)."""
+    pytest.importorskip("mcp")
+    from openhull.mcp_server import tool_hull_register
+    grid = ("station_m,wl_0.0,wl_3.7,wl_8.0,wl_12.5\n"
+            "0.0,10.0,10.0,10.0,10.0\n"
+            "1.3,10.0,10.0,10.0,10.0\n"
+            "17.0,10.0,10.0,10.0,10.0\n"
+            "44.5,10.0,10.0,10.0,10.0\n"
+            "100.0,10.0,10.0,10.0,10.0\n")
+    doc = json.loads(tool_hull_register(table_csv=grid, hull_id="gridx"))
+    assert doc["ok"] is True
+    assert doc["result"]["snapshot"]["cb"] == pytest.approx(1.0, abs=1e-9)
+
+
 @pytest.mark.skipif(
     not os.environ.get("OPENHULL_JBC_IGES_ARCHIVE"),
     reason="OPENHULL_JBC_IGES_ARCHIVE not set - the archived JBC IGES "

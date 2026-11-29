@@ -131,11 +131,15 @@ class Workspace:
     # ------------------------------------------------------------- core
 
     def register_hull(self, table: OffsetsTable, hull_id: str, *,
-                      label: str = "") -> HullSnapshot:
+                      label: str = "",
+                      draft: float | None = None) -> HullSnapshot:
         """Register a hull from an offsets table; returns the snapshot.
 
         The snapshot's displacement figures come from the whitelisted
-        even-keel chain at the table's deepest tabulated waterline.
+        even-keel chain at ``draft`` — defaulting to the table's
+        deepest tabulated waterline.  An EXPLICIT draft (e.g. the
+        design draft of a grid whose columns continue above it) is
+        used verbatim and validated to sit inside the tabulated range.
         Duplicate handles refuse: a revised ship registers under a NEW
         id (e.g. ``ship93m_rev2``), keeping every snapshot immutable
         and replayable.
@@ -164,7 +168,17 @@ class Workspace:
                 f"silently rewrite history.  Register the revised ship "
                 f"under a fresh handle (e.g. '{hull_id}_rev2') so every "
                 f"consumer can replay exactly what changed.")
-        draft = float(np.max(table.waterlines))
+        draft = (float(np.max(table.waterlines)) if draft is None
+                 else float(draft))
+        if not np.isfinite(draft) or not (
+                0.0 < draft <= float(np.max(table.waterlines))):
+            raise SpecValidationError(
+                "draft", draft,
+                f"0 < draft <= {float(np.max(table.waterlines))} m "
+                "(the deepest tabulated waterline)",
+                "the snapshot's displacement is evaluated at this "
+                "draft; outside the tabulated range the offsets carry "
+                "no shape information.")
         hydro = hydrostatics_at(table, draft)
         snapshot = HullSnapshot(
             hull_id=hull_id,

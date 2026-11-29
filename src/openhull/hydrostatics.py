@@ -154,6 +154,12 @@ def waterplane(table: OffsetsTable, draft: float):
     x = table.stations
     dx = float(x[1] - x[0])
     aw = 2.0 * simpson(y, dx)
+    if aw <= 1e-12:
+        # degenerate waterplane - the keel row of a risen-bottom table
+        # (every breadth zero): LCF is a 0/0 and is DECLARED 0.0.  The
+        # vertical volume integration only consumes aw/ix on such rows,
+        # and both are genuinely zero here (all y are zero).
+        return 0.0, 0.0, 0.0, 0.0
     moment = 2.0 * simpson(y * x, dx)
     lcf_m = moment / aw
     ix = 2.0 * simpson(y**3 / 3.0, dx)

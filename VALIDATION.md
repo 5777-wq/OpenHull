@@ -1158,7 +1158,17 @@ Stage 1 ledger + SSE by construction.
 | J2 `hull-template` | build_template -> bridge table registered under a handle; stdout carries snapshot + the full declaration (parent provenance, Lackenby achieved, ship-type fit); unknown parent/type refuse through | `test_hull_template_registers_and_declares` (Cb 0.78 achieved 1e-4; fit flags L/B in-band and B/d OUT-of-band — advisory), `test_hull_template_unknown_parent_refuses` |
 | J3 `hull-model` inspector | IGES -> patch count, as-modelled bounds (declared, no conversion), optional mesh JSON export; never touches the ledger | `test_hull_model_inspects_the_jbc_archive` (45 patches, half-beam 562.5 mm), `test_hull_model_missing_file_refuses` |
 | J4 MCP | `openhull_hull_template` + `openhull_hull_model` (subprocess discipline); instructions + `docs/mcp.md` tool table 9 -> 11 | `test_mcp_server` tool-set pin |
-| J5 116.6 m real-ship chain | `examples/real_ship_116/make_grid_csv.py` converts the R7 digitisation (Chinese row names, mm) into the grid CSV — station 0's five missing WL cells declared as linear-in-height fills; the chain converter -> C1 loader -> ledger -> true station cut runs in tests; hydrostatics vs the ship's own principals land at displacement -3.6 %, Cb -0.026, LCB -0.99 m (DECLARED screenshot-digitisation bands) | `tests/test_real_ship_116.py` (three anchors) |
+| J5 116.6 m real-ship chain | `examples/real_ship_116/make_grid_csv.py` converts the R7 digitisation (Chinese row names, mm) into the grid CSV; the chain converter -> C1 loader -> ledger -> true station cut runs in tests | `tests/test_real_ship_116.py` |
+
+### Wiring-round review corrections (same day, cross-agent re-review)
+
+| Finding | Fix | Check |
+|---|---|---|
+| 船底线 misread -> phantom fin | the JSON's 船底线 row is the station's BOTTOM HEIGHT at the centreline (corroborated in-table: station 0's 1000 纵剖线 height 6.053 m precludes any hull below ~5.9 m there); the converter now zeroes every waterline below the bottom height (station 0's "missing" 1000-5000 WL rows were never missing) and declares the baseline row zero; measured: station-0 area at 7 m draft 43.66 -> 5.30 m^2 (review's real value ~4.63), volume -3.58 -> **-4.28 %**, Cb -0.026 -> -0.032, LCB -0.99 -> **-0.60 m** (improved, as the fin-dragging diagnosis predicted) | `test_hydrostatics_land_in_the_digitisation_band` (updated declared bands: volume 5 %, Cb 0.045, LCB 1.0 m) |
+| zero-width baseline ZeroDivision | `waterplane` guards the degenerate aw <= 0 waterplane (keel row of a risen-bottom table): LCF is a 0/0, DECLARED 0.0; the vertical integration consumes aw/ix only, both genuinely zero | `test_risen_bottom_zero_baseline_does_not_crash` (baseline all-zero table: keel waterplane zeros, 8 m hydrostatics whole) |
+| grid --draft vs deepest waterline | grids tabulating above the design draft (deck-region waterlines) register with an EXPLICIT draft: `Workspace.register_hull(draft=...)` validated 0 < draft <= top; the CLI accepts --draft inside the range (snapshot displacement evaluated there) and refuses outside | `test_register_grid_explicit_draft_within_tabulated_range` (draft 10 on a top-12.5 grid -> snapshot 10.0 exact; draft 13 refuses) |
+| MCP sentinel swallow | `tool_hull_template` cb/lcb_pct -> None-sentinels (a given 0.0 IS a request: lcb_pct=0.0 now REACHES the CLI — proven by the honest Lackenby out-of-band refusal the s60 2.5->0 move earns); `tool_hull_register` scales only passed when given (grid CSV registers without scales) | `test_mcp_hull_template_lcb_zero_is_a_value` (refusal-through + in-band 1.5 achieved), `test_mcp_hull_register_grid_csv_without_scales` |
+| Regression | full suite green, ruff clean | `pytest`; `uvx ruff check src tests` |
 | Regression | full suite green, ruff clean | `pytest`; `uvx ruff check src tests` |
 
 ## v1.9.0 — selectable resistance method
@@ -1178,7 +1188,7 @@ Stage 1 ledger + SSE by construction.
 ## Reproducing
 
 ```bash
-uv run pytest                        # 676 tests (the JBC archive tests run when OPENHULL_JBC_IGES_ARCHIVE is set; optional-extra tests skip when the extra is absent)
+uv run pytest                        # 680 tests (the JBC archive tests run when OPENHULL_JBC_IGES_ARCHIVE is set; optional-extra tests skip when the extra is absent)
 uv run openhull run examples/taskbook_bulk_carrier.yaml --csv > table.csv
 ```
 

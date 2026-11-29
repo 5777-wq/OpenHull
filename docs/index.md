@@ -45,7 +45,7 @@ uv run openhull run examples/taskbook_bulk_carrier.yaml \
 
 **v1.11.0 基线 → OpenHull 2.0 演进中**：在完成五阶段初步设计闭环基础上，
 已扩展 `geomdl` B 样条曲面蒙皮、`IGES 128` 导出/读入与通用平面求交引擎，
-主线共收编 676 项测试（详见仓库 [VALIDATION.md](https://github.com/5777-wq/OpenHull/blob/main/VALIDATION.md)）；
+主线共收编 680 项测试（详见仓库 [VALIDATION.md](https://github.com/5777-wq/OpenHull/blob/main/VALIDATION.md)）；
 下一阶段目标（`Stage 1–4`：共享 Workspace、双模式 MCP、离线本地 Web 3D
 GUI、多片 3D 船体内核与教学/生产双闭环）见
 [ROADMAP.md](https://github.com/5777-wq/OpenHull/blob/main/ROADMAP.md)。
