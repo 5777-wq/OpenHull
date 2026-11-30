@@ -31,7 +31,6 @@ const state = {
   dockShadowPlane: null,
   showWireframe: false,
   showSurfaceLines: false,   // clean painted hull first; 型线 toggle on demand
-  showDeck: true,
   xrayHull: false,
   pointerTool: "orbit", // "orbit" | "pan"
   hydroCtrl: null,
@@ -178,12 +177,12 @@ function buildStudioEnv(renderer) {
     const pmrem = new THREE.PMREMGenerator(renderer);
     pmrem.compileEquirectangularShader();
     const envScene = new THREE.Scene();
-    envScene.background = new THREE.Color(0x090d16);
+    envScene.background = new THREE.Color(0x0c0c0c);
 
     // Narrow high-contrast studio light strips for sharp automotive/hull specular ribbons
     const topBox = new THREE.Mesh(
       new THREE.PlaneGeometry(34, 5),
-      new THREE.MeshBasicMaterial({ color: 0xe2e8f0, side: THREE.DoubleSide })
+      new THREE.MeshBasicMaterial({ color: 0xe8e8e8, side: THREE.DoubleSide })
     );
     topBox.position.set(0, 14, 4);
     topBox.lookAt(0, 0, 0);
@@ -191,7 +190,7 @@ function buildStudioEnv(renderer) {
 
     const sideBox = new THREE.Mesh(
       new THREE.PlaneGeometry(30, 5),
-      new THREE.MeshBasicMaterial({ color: 0x7dd3fc, side: THREE.DoubleSide })
+      new THREE.MeshBasicMaterial({ color: 0xa8a8a8, side: THREE.DoubleSide })
     );
     sideBox.position.set(-16, -6, 6);
     sideBox.lookAt(0, 0, 0);
@@ -199,7 +198,7 @@ function buildStudioEnv(renderer) {
 
     const lowFill = new THREE.Mesh(
       new THREE.PlaneGeometry(26, 6),
-      new THREE.MeshBasicMaterial({ color: 0x1e293b, side: THREE.DoubleSide })
+      new THREE.MeshBasicMaterial({ color: 0x1c1c1c, side: THREE.DoubleSide })
     );
     lowFill.position.set(12, 10, -8);
     lowFill.lookAt(0, 0, 0);
@@ -240,9 +239,10 @@ function init3d() {
   bgCanvas.width = 2; bgCanvas.height = 512;
   const bgCtx = bgCanvas.getContext("2d");
   const bgGrad = bgCtx.createLinearGradient(0, 0, 0, 512);
-  bgGrad.addColorStop(0.0, "#16243c");
-  bgGrad.addColorStop(0.55, "#0c1526");
-  bgGrad.addColorStop(1.0, "#04070d");
+  bgGrad.addColorStop(0.0, "#161616");
+  bgGrad.addColorStop(0.42, "#0d0d0d");
+  bgGrad.addColorStop(0.72, "#080808");
+  bgGrad.addColorStop(1.0, "#050505");
   bgCtx.fillStyle = bgGrad; bgCtx.fillRect(0, 0, 2, 512);
   scene3d.background = new THREE.CanvasTexture(bgCanvas);
   const envTex = buildStudioEnv(renderer3d);
@@ -251,9 +251,9 @@ function init3d() {
   camera3d = new THREE.PerspectiveCamera(42, 1, 0.5, 30000);
   camera3d.up = new THREE.Vector3(0, 0, 1);
 
-  scene3d.add(new THREE.HemisphereLight(0xd6e6ff, 0x12203a, 0.78));
+  scene3d.add(new THREE.HemisphereLight(0xe8e8e8, 0x141414, 0.78));
 
-  keyLight3d = new THREE.DirectionalLight(0xfff1dd, 1.12);
+  keyLight3d = new THREE.DirectionalLight(0xf2f2f2, 1.12);
   keyLight3d.position.set(220, -240, 180);
   keyLight3d.castShadow = true;
   keyLight3d.shadow.mapSize.set(2048, 2048);
@@ -261,11 +261,11 @@ function init3d() {
   scene3d.add(keyLight3d);
   scene3d.add(keyLight3d.target);
 
-  fillLight3d = new THREE.DirectionalLight(0x9fc4ee, 0.42);
+  fillLight3d = new THREE.DirectionalLight(0xb8b8b8, 0.42);
   fillLight3d.position.set(-220, 260, 140);
   scene3d.add(fillLight3d);
 
-  rimLight3d = new THREE.DirectionalLight(0x4cc2ff, 0.62);
+  rimLight3d = new THREE.DirectionalLight(0xa0a0a0, 0.62);
   rimLight3d.position.set(-160, 320, -60);
   scene3d.add(rimLight3d);
 
@@ -426,7 +426,8 @@ function updateHullSurfaceStyle() {
     m.visible = !state.xrayHull;
   }
   if (state.deckCapMesh) {
-    state.deckCapMesh.visible = state.showDeck;
+    // the deck stays closed (owner verdict: the toggle earned nothing);
+    // x-ray still dims it so the inside stays readable
     const dmat = state.deckCapMesh.material;
     dmat.transparent = state.xrayHull;
     dmat.opacity = state.xrayHull ? 0.16 : 1.0;
@@ -478,7 +479,7 @@ function showHull(meshDoc, snapshot) {
   // Classic naval two-tone paint split EXACTLY at the live waterline:
   // the shader swaps to the antifouling colour below uWaterZ, so the
   // paint line follows the draft slider (and the tilted waterplane).
-  const PAINT_ABOVE = 0xaec3d9;   // steel grey-blue topsides
+  const PAINT_ABOVE = 0xc8c8c8;   // neutral steel topsides
   const PAINT_BELOW = 0x8a4038;   // antifouling red below the waterline
   const applyWaterlinePaint = (mat, tag) => {
     mat.onBeforeCompile = (shader) => {
@@ -520,7 +521,7 @@ function showHull(meshDoc, snapshot) {
   state.paintedMats.push(outerMat);
 
   const innerMat = new THREE.MeshStandardMaterial({
-    color: 0x42506a,
+    color: 0x4a4a4a,
     metalness: 0.08,
     roughness: 0.78,
     envMapIntensity: 0.35,
@@ -578,7 +579,7 @@ function showHull(meshDoc, snapshot) {
   if (deckFaces.length) {
     const deckGeom = buildSubGeom(posAttr, deckFaces, false);
     const deckMat = new THREE.MeshStandardMaterial({
-      color: 0x1e2836,
+      color: 0x1d1d1d,
       metalness: 0.14,
       roughness: 0.82,
       envMapIntensity: 0.35,
@@ -595,7 +596,7 @@ function showHull(meshDoc, snapshot) {
   const creaseGeom = new THREE.EdgesGeometry(shellOutGeom, 32);
   const creaseLines = new THREE.LineSegments(
     creaseGeom,
-    new THREE.LineBasicMaterial({ color: 0xa9bdd4, transparent: true, opacity: 0.26 })
+    new THREE.LineBasicMaterial({ color: 0xc0c0c0, transparent: true, opacity: 0.26 })
   );
   hullGroup.add(creaseLines);
 
@@ -607,7 +608,7 @@ function showHull(meshDoc, snapshot) {
   wireGeom.setAttribute("position", posAttr);
   wireGeom.setIndex(faces.flat());
   const wireMat = new THREE.MeshBasicMaterial({
-    color: 0x38bdf8,
+    color: 0x9a9a9a,
     wireframe: true,
     transparent: true,
     opacity: 0.18,
@@ -649,9 +650,11 @@ function showHull(meshDoc, snapshot) {
   if (fillLight3d) fillLight3d.position.set(cx - span * 0.65, cy + span * 0.70, cz + span * 0.36);
   if (rimLight3d) rimLight3d.position.set(cx - span * 0.40, cy + span * 0.90, cz - span * 0.15);
 
-  const grid = new THREE.GridHelper(span * 1.45, 24, 0x20293b, 0x131823);
+  const grid = new THREE.GridHelper(span * 1.45, 24, 0x1e1e1e, 0x111111);
   grid.rotation.x = Math.PI / 2;
   grid.position.set(cx, 0, floorZ);
+  grid.material.transparent = true;
+  grid.material.opacity = 0.85;
   scene3d.add(grid);
   state.stageGrid = grid;
 
@@ -743,9 +746,9 @@ function showWater(draftM, trimDeg) {
   wTexCanvas.width = wTexCanvas.height = 512;
   const wCtx = wTexCanvas.getContext("2d");
   const wGrad = wCtx.createRadialGradient(256, 256, 30, 256, 256, 310);
-  wGrad.addColorStop(0.0, "rgba(70,150,190,0.95)");
-  wGrad.addColorStop(0.55, "rgba(34,92,134,0.80)");
-  wGrad.addColorStop(1.0, "rgba(14,44,74,0.45)");
+  wGrad.addColorStop(0.0, "rgba(205,205,205,0.85)");
+  wGrad.addColorStop(0.55, "rgba(140,140,140,0.70)");
+  wGrad.addColorStop(1.0, "rgba(70,70,70,0.40)");
   wCtx.fillStyle = wGrad; wCtx.fillRect(0, 0, 512, 512);
   const plane = new THREE.Mesh(
     planeGeom,
@@ -763,7 +766,7 @@ function showWater(draftM, trimDeg) {
   const frame = new THREE.LineSegments(
     edgeGeom,
     new THREE.LineBasicMaterial({
-      color: 0x7fb8d8,
+      color: 0xd0d0d0,
       transparent: true,
       opacity: 0.5,
     })
@@ -818,6 +821,8 @@ function setHullPanelsVisible(visible) {
     if (el) el.hidden = !visible;
   }
   $("snapshotBtn").hidden = !visible;
+  const note = document.getElementById("modelNote");
+  if (note) note.hidden = visible;
 }
 
 async function showModel(modelId) {
@@ -985,7 +990,7 @@ function drawUnfold(doc) {
   const px = (p) => ox + (p[0] - u0) * scale;
   const py = (p) => cssH - (oy + (p[1] - v0) * scale);  // canvas y down
 
-  ctx.strokeStyle = "rgba(96, 165, 250, 0.35)";
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.28)";
   ctx.lineWidth = 0.8;
   for (let i = 0; i < flat.length; i++) {           // rulings (constant i)
     ctx.beginPath();
@@ -1010,7 +1015,7 @@ function drawUnfold(doc) {
   for (let i = 1; i < flat.length; i++) outline.push(flat[i][flat[0].length - 1]);
   for (let j = flat[0].length - 2; j >= 0; j--) outline.push(flat[flat.length - 1][j]);
   for (let i = flat.length - 2; i >= 1; i--) outline.push(flat[i][0]);
-  ctx.strokeStyle = "#7dd3fc";
+  ctx.strokeStyle = "#f2f2f2";
   ctx.lineWidth = 1.6;
   ctx.beginPath();
   outline.forEach((p, k) => {
@@ -1158,9 +1163,9 @@ function drawLines(groups, snapshot) {
   views.forEach((view) => {
     const vc = linesCam.views[view.id];
     const { x: bx, y: by, w: bw, h: bh } = view.box;
-    ctx.fillStyle = "#0e121a";
+    ctx.fillStyle = "#101010";
     ctx.fillRect(bx, by, bw, bh);
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.08)";
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.07)";
     ctx.lineWidth = 1;
     ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
 
@@ -1254,7 +1259,7 @@ function drawLines(groups, snapshot) {
 
       // Live draft indicator across body plan
       const wy = sy(activeDraft);
-      ctx.strokeStyle = "#38bdf8";
+      ctx.strokeStyle = "#f0f0f0";
       ctx.lineWidth = 1.25;
       ctx.setLineDash([5, 4]);
       ctx.beginPath();
@@ -1300,7 +1305,7 @@ function drawLines(groups, snapshot) {
       // Live tilted waterplane line
       const zAft = activeDraft + tSlope * (0 - L / 2);
       const zFwd = activeDraft + tSlope * (L - L / 2);
-      ctx.strokeStyle = "#38bdf8";
+      ctx.strokeStyle = "#f0f0f0";
       ctx.lineWidth = 1.3;
       ctx.setLineDash([5, 4]);
       ctx.beginPath();
@@ -1381,7 +1386,7 @@ function drawLines(groups, snapshot) {
     ctx.restore();
 
     // Crisp un-clipped view labels at top corners (zoom indicator per-view)
-    ctx.fillStyle = "rgba(14, 18, 26, 0.88)";
+    ctx.fillStyle = "rgba(10, 10, 10, 0.88)";
     ctx.fillRect(bx + 1, by + 1, bw - 2, 21);
     ctx.font = '500 11.5px "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
     ctx.fillStyle = "#cbd5e1";
@@ -1807,13 +1812,13 @@ renderer.toneMappingExposure = 1.04;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 const resize = () => { renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix(); };
-const scene = new THREE.Scene(); scene.background = new THREE.Color(0x090b10);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x0a0a0a);
 try {
   const pm = new THREE.PMREMGenerator(renderer); pm.compileEquirectangularShader();
-  const es = new THREE.Scene(); es.background = new THREE.Color(0x090d16);
-  const tb = new THREE.Mesh(new THREE.PlaneGeometry(34,5), new THREE.MeshBasicMaterial({color:0xe2e8f0,side:THREE.DoubleSide}));
+  const es = new THREE.Scene(); es.background = new THREE.Color(0x0c0c0c);
+  const tb = new THREE.Mesh(new THREE.PlaneGeometry(34,5), new THREE.MeshBasicMaterial({color:0xe8e8e8,side:THREE.DoubleSide}));
   tb.position.set(0,14,4); tb.lookAt(0,0,0); es.add(tb);
-  const sb = new THREE.Mesh(new THREE.PlaneGeometry(30,5), new THREE.MeshBasicMaterial({color:0x7dd3fc,side:THREE.DoubleSide}));
+  const sb = new THREE.Mesh(new THREE.PlaneGeometry(30,5), new THREE.MeshBasicMaterial({color:0xa8a8a8,side:THREE.DoubleSide}));
   sb.position.set(-16,-6,6); sb.lookAt(0,0,0); es.add(sb);
   scene.environment = pm.fromScene(es, 0.04).texture; pm.dispose();
 } catch(_) {}
@@ -1831,7 +1836,7 @@ const sr = span*0.72; sun.shadow.camera.left=-sr; sun.shadow.camera.right=sr; su
 sun.shadow.camera.near=span*0.1; sun.shadow.camera.far=span*3.5; sun.shadow.bias=-0.0003;
 scene.add(sun); scene.add(sun.target);
 const fill = new THREE.DirectionalLight(0x93c5fd, 0.34); fill.position.set(cx-span*0.65, cy+span*0.70, cz+span*0.36); scene.add(fill);
-const rim = new THREE.DirectionalLight(0x38bdf8, 0.48); rim.position.set(cx-span*0.4, cy+span*0.9, cz-span*0.15); scene.add(rim);
+const rim = new THREE.DirectionalLight(0xa0a0a0, 0.48); rim.position.set(cx-span*0.4, cy+span*0.9, cz-span*0.15); scene.add(rim);
 const posA = new THREE.Float32BufferAttribute(MESH.vertices.flatMap(v=>v), 3);
 const fg = MESH.face_groups;
 const shF = []; const clF = [];
@@ -1841,17 +1846,17 @@ if (fg && (fg.skin || fg.mirror)) {
   for (const k of ["transom","stem","baseline"]) if (fg[k]) for (let i=fg[k][0];i<fg[k][1];i++) clF.push(MESH.faces[i]);
 } else { for (const f of MESH.faces) shF.push(f); }
 const mkG = (fl, flip) => { const gg = new THREE.BufferGeometry(); gg.setAttribute("position", posA); gg.setIndex(fl.flatMap(f=>flip?[f[0],f[2],f[1]]:[f[0],f[1],f[2]])); gg.computeVertexNormals(); return gg; };
-const outMat = new THREE.MeshPhysicalMaterial({color:0x8ea6bf,metalness:0.28,roughness:0.32,clearcoat:0.32,clearcoatRoughness:0.24,envMapIntensity:1.05,side:THREE.FrontSide,polygonOffset:true,polygonOffsetFactor:2,polygonOffsetUnits:2});
-const inMat = new THREE.MeshStandardMaterial({color:0x3b4454,metalness:0.08,roughness:0.78,envMapIntensity:0.35,side:THREE.FrontSide,polygonOffset:true,polygonOffsetFactor:2,polygonOffsetUnits:2});
+const outMat = new THREE.MeshPhysicalMaterial({color:0x9a9a9a,metalness:0.28,roughness:0.32,clearcoat:0.32,clearcoatRoughness:0.24,envMapIntensity:1.05,side:THREE.FrontSide,polygonOffset:true,polygonOffsetFactor:2,polygonOffsetUnits:2});
+const inMat = new THREE.MeshStandardMaterial({color:0x484848,metalness:0.08,roughness:0.78,envMapIntensity:0.35,side:THREE.FrontSide,polygonOffset:true,polygonOffsetFactor:2,polygonOffsetUnits:2});
 const shOutG = mkG(shF, false);
 const mOut = new THREE.Mesh(shOutG, outMat); mOut.castShadow=true; mOut.receiveShadow=true; scene.add(mOut);
 const mIn = new THREE.Mesh(mkG(shF, true), inMat); mIn.castShadow=true; mIn.receiveShadow=true; scene.add(mIn);
 if (clF.length) {
-  const cMat = new THREE.MeshStandardMaterial({color:0x6f859d,metalness:0.20,roughness:0.48,envMapIntensity:0.85,side:THREE.FrontSide,polygonOffset:true,polygonOffsetFactor:2,polygonOffsetUnits:2});
+  const cMat = new THREE.MeshStandardMaterial({color:0x8a8a8a,metalness:0.20,roughness:0.48,envMapIntensity:0.85,side:THREE.FrontSide,polygonOffset:true,polygonOffsetFactor:2,polygonOffsetUnits:2});
   const cmOut = new THREE.Mesh(mkG(clF,false), cMat); cmOut.castShadow=true; cmOut.receiveShadow=true; scene.add(cmOut);
   const cmIn = new THREE.Mesh(mkG(clF,true), inMat); cmIn.castShadow=true; cmIn.receiveShadow=true; scene.add(cmIn);
 }
-scene.add(new THREE.LineSegments(new THREE.EdgesGeometry(shOutG, 32), new THREE.LineBasicMaterial({color:0xe2e8f0,transparent:true,opacity:0.42})));
+scene.add(new THREE.LineSegments(new THREE.EdgesGeometry(shOutG, 32), new THREE.LineBasicMaterial({color:0xd0d0d0,transparent:true,opacity:0.42})));
 const lmats = {stations:new THREE.LineBasicMaterial({color:0x60a5fa,transparent:true,opacity:.78}),waterlines:new THREE.LineBasicMaterial({color:0x34d399,transparent:true,opacity:.85}),buttocks:new THREE.LineBasicMaterial({color:0xfbbf24,transparent:true,opacity:.76}),diagonals:new THREE.LineBasicMaterial({color:0xc084fc,transparent:true,opacity:.68})};
 for (const k of ["stations","waterlines","buttocks","diagonals"]) {
   for (const c of (LINES[k]||[])) {
@@ -1875,8 +1880,8 @@ addEventListener("pointermove",e=>{if(!mode)return;const dx=e.clientX-lx,dy=e.cl
   else{camera.updateMatrixWorld();const rt=new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld,0).normalize();const up=new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld,1).normalize();const s=dist*0.0016;cx+=(-rt.x*dx+up.x*dy)*s;cy+=(-rt.y*dx+up.y*dy)*s;cz+=(-rt.z*dx+up.z*dy)*s;}});
 canvas.addEventListener("wheel",e=>{const st=e.deltaMode===1?e.deltaY*28:e.deltaY;dist=Math.max(2,Math.min(span*6,dist*Math.exp(st*0.0016)));e.preventDefault();},{passive:false});
 const pg = new THREE.PlaneGeometry(span*1.14, span*0.42);
-const water = new THREE.Mesh(pg, new THREE.MeshBasicMaterial({color:0x38bdf8,transparent:true,opacity:0.12,side:THREE.DoubleSide,depthWrite:false}));
-const wframe = new THREE.LineSegments(new THREE.EdgesGeometry(pg), new THREE.LineBasicMaterial({color:0x38bdf8,transparent:true,opacity:0.52}));
+const water = new THREE.Mesh(pg, new THREE.MeshBasicMaterial({color:0xaaaaaa,transparent:true,opacity:0.12,side:THREE.DoubleSide,depthWrite:false}));
+const wframe = new THREE.LineSegments(new THREE.EdgesGeometry(pg), new THREE.LineBasicMaterial({color:0xd0d0d0,transparent:true,opacity:0.52}));
 const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0,0,1), new THREE.Vector3(${(-tSlope).toFixed(8)},0,1).normalize());
 water.quaternion.copy(q); water.position.set(cx,0,${draft.toFixed(3)});
 wframe.quaternion.copy(q); wframe.position.set(cx,0,${draft.toFixed(3)});
@@ -1965,14 +1970,6 @@ async function init() {
     btn.setAttribute("aria-pressed", String(state.showSurfaceLines));
     btn.classList.toggle("is-active", state.showSurfaceLines);
     if (state.lines3dGroup) state.lines3dGroup.visible = state.showSurfaceLines;
-  });
-
-  $("deckBtn").addEventListener("click", () => {
-    state.showDeck = !state.showDeck;
-    const btn = $("deckBtn");
-    btn.setAttribute("aria-pressed", String(state.showDeck));
-    btn.classList.toggle("is-active", state.showDeck);
-    updateHullSurfaceStyle();
   });
 
   $("xrayBtn").addEventListener("click", () => {

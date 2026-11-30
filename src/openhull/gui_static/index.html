@@ -78,7 +78,6 @@
         </div>
         <div class="view-pills">
           <button type="button" id="surfaceLinesBtn" class="hud-toggle" aria-pressed="false" title="在船壳表面显示真实型线">型线</button>
-          <button type="button" id="deckBtn" class="hud-toggle is-active" aria-pressed="true" title="盖上或敞开顶部甲板（敞口方便查看船壳内部）">封板</button>
           <button type="button" id="xrayBtn" class="hud-toggle" aria-pressed="false" title="船壳半透明透视（方便查看对侧型线）">透视</button>
           <button type="button" id="wireframeBtn" class="hud-toggle" aria-pressed="false" title="显示或隐藏船壳三角网格">网格</button>
         </div>
@@ -159,6 +158,11 @@
     </section>
 
     <div id="errorBox" role="alert" hidden></div>
+
+    <section id="modelNote" class="model-note" hidden>
+      <b>多片模型直视模式</b>
+      <p>当前视口展示的是登记的多片 IGES 模型（按建模自身单位）；右栏的吃水、纵倾与板材展开属于台账里的单船句柄，模型视图下暂时隐藏。选回一条船即可恢复。</p>
+    </section>
 
     <section id="teachingBox" class="teaching-card" hidden>
       <h2 id="teachingTitle">教学注释</h2>
