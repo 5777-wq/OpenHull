@@ -168,28 +168,39 @@ class BuoyancyAtAttitude:
 # ---------------------------------------------------------------------------
 
 def attitude_plane(att: Attitude, *, x_mid_m: float,
-                   top_draft_m: float | None = None) -> CutPlane:
+                   top_draft_m: float | None = None,
+                   trim_band_deg: float | None = None,
+                   allow_heel: bool = False) -> CutPlane:
     """The tilted waterplane as an intersection-engine :class:`CutPlane`.
 
-    z = T_mid + (x - x_mid)·tan(trim) (heel refused here); coefficients
+    z = T_mid + (x - x_mid)·tan(trim) + y·tan(heel); coefficients
     a = -tan(trim), b = -tan(heel), c = 1, d = x_mid·tan(trim) - T_mid.
     With ``top_draft_m`` given, the draft is guarded against the
     tabulated span first.
+
+    Declared bands, default unchanged: |trim| <= 3 deg and heel == 0
+    for THIS module's small-angle quantities.  Stage 3's B2 balance
+    (``openhull.b2``) passes ``trim_band_deg`` / ``allow_heel`` to run
+    the same general-plane machinery over arbitrary attitudes — the
+    caller then owns the wall-sided/large-angle declarations.
     """
-    if att.heel_deg != 0.0:
+    band = TRIM_BAND_DEG if trim_band_deg is None else float(trim_band_deg)
+    if not allow_heel and att.heel_deg != 0.0:
         raise SpecValidationError(
-            "heel_deg", att.heel_deg, "0 (upright) in this increment",
+            "heel_deg", att.heel_deg, "0 (upright) unless allow_heel",
             "heeling changes the waterplane into a heeled plane whose "
-            "stability side belongs to gz_curve (large-angle stability); "
-            "passing heel here would duplicate that chain.  This module "
-            "refuses rather than approximate.")
-    if not np.isfinite(att.trim_deg) or abs(att.trim_deg) > TRIM_BAND_DEG:
+            "stability side belongs to gz_curve / the Stage 3 B2 "
+            "balance; this module's small-angle quantities refuse it "
+            "unless the caller explicitly takes the large-angle "
+            "declaration (allow_heel=True).")
+    if not np.isfinite(att.trim_deg) or abs(att.trim_deg) > band:
+        wording = ("small-angle band" if trim_band_deg is None
+                   else "declared band")
         raise SpecValidationError(
             "trim_deg", att.trim_deg,
-            f"|trim| <= {TRIM_BAND_DEG} deg (small-angle band)",
-            "the trimmed-waterplane formulas and the downstream "
-            "MTC-style quantities assume small inclinations; beyond the "
-            "band the engine refuses instead of extrapolating.")
+            f"|trim| <= {band} deg ({wording})",
+            "the trial waterline leaves the caller's declared trim "
+            "band; the engine refuses instead of extrapolating.")
     if not np.isfinite(att.draft_mid_m) or att.draft_mid_m <= 0:
         raise SpecValidationError(
             "draft_mid_m", att.draft_mid_m, "finite draft > 0",
@@ -210,12 +221,12 @@ def attitude_plane(att: Attitude, *, x_mid_m: float,
 
 
 def _validated_plane(mesh: SkinMesh, att: Attitude,
-                     x_mid_m: float) -> CutPlane:
+                     x_mid_m: float, **plane_flags) -> CutPlane:
     """attitude_plane with the mesh's tabulated-span guard applied."""
     table = mesh.skin.table
     return attitude_plane(
         att, x_mid_m=x_mid_m,
-        top_draft_m=float(np.max(table.waterlines)))
+        top_draft_m=float(np.max(table.waterlines)), **plane_flags)
 
 
 # ---------------------------------------------------------------------------
@@ -223,7 +234,7 @@ def _validated_plane(mesh: SkinMesh, att: Attitude,
 # ---------------------------------------------------------------------------
 
 def waterline_at_attitude(mesh: SkinMesh, att: Attitude, *,
-                          x_mid_m: float) -> CutCurve:
+                          x_mid_m: float, **plane_flags) -> CutCurve:
     """The tilted waterline as ONE closed loop (port + starboard).
 
     The loop closes in one of two legitimate ways: through y = 0 where
@@ -234,7 +245,7 @@ def waterline_at_attitude(mesh: SkinMesh, att: Attitude, *,
     baseline) mean the plane leaves the tabulated span - refused with
     the offending end positions (trimmed-waterline domain guard).
     """
-    plane = _validated_plane(mesh, att, x_mid_m)
+    plane = _validated_plane(mesh, att, x_mid_m, **plane_flags)
     # mirror pass: cut the y-flipped model with b negated (d keeps the
     # plane's other offsets - flipping d would move z-offsets too)
     curves = cut_plane(mesh, plane, mirror=True)
@@ -412,8 +423,17 @@ def buoyancy_sectional(mesh: SkinMesh, att: Attitude, *,
     """Path 1: per-station clipped sections, shoelace, Simpson along x.
 
     Returns gradient, LCB (from AP), VCB (above baseline) plus the
-    per-station audit arrays.
+    per-station audit arrays.  Upright only: the per-station clip is a
+    HORIZONTAL line, so a heeled attitude refuses here (the B2
+    balance / mesh-clip path carries heel).
     """
+    if att.heel_deg != 0.0:
+        raise SpecValidationError(
+            "heel_deg", att.heel_deg, "0 (upright) on this path",
+            "the sectional path clips each station against a "
+            "horizontal waterline; a heeled attitude on this path "
+            "would silently mis-integrate - heel belongs to the "
+            "mesh-clip path (Stage 3 B2).")
     table = mesh.skin.table
     plane = _validated_plane(mesh, att, x_mid_m)
     t = -plane.a                    # tan(trim), per the sign convention
@@ -548,16 +568,23 @@ def _accumulate(verts: np.ndarray, faces: Sequence | np.ndarray
     return total, (float(cent[0]), float(cent[1]), float(cent[2]))
 
 
-def buoyancy_mesh_clip(mesh: SkinMesh, att: Attitude, *,
-                       x_mid_m: float) -> dict:
-    """Path 2: clip the closed hull polyhedron against the waterplane,
-    accumulate the submerged part + waterplane cap as signed tetrahedra.
+def _clip_volume(verts: np.ndarray, faces: np.ndarray,
+                 plane_abcd) -> tuple[float, tuple[float, float, float],
+                                      dict]:
+    """Clip a CLOSED, outward polyhedron against the general plane
+    a*x + b*y + c*z + d = 0; the submerged part + waterplane cap
+    accumulate as signed tetrahedra.  Returns (volume, centroid xyz).
+
+    Stage 3 B2 consumes this with its OWN table-lofted hull mesh - the
+    extraction keeps one audited clip implementation for both paths.
+    Returns (volume, centroid xyz, audit counts dict) - the audit
+    figures (submerged faces / cap tris / cap loops) are pinned by the
+    attitude tests, so the wrapper keeps surfacing them.
     """
-    plane = _validated_plane(mesh, att, x_mid_m)
-    g3 = np.array([plane.a, plane.b, plane.c])
-    verts, faces, kinds = _hull_registry(mesh)
+    a, b, c, d = (float(v) for v in plane_abcd)
+    g3 = np.array([a, b, c])
     faces_arr = np.asarray(faces, dtype=np.int64)
-    fv = verts @ g3 + plane.d
+    fv = verts @ g3 + d
     # snap near-plane vertices to the plane (fitting noise ~1e-14 at
     # rows that lie exactly on the waterplane would otherwise breed
     # degenerate cap slivers and poison the centroid)
@@ -574,6 +601,15 @@ def buoyancy_mesh_clip(mesh: SkinMesh, att: Attitude, *,
             "the assembled hull polyhedron does not enclose a positive "
             "volume; the mesh closure failed - refusing rather than "
             "handing over garbage.")
+    volume, centroid, audit = _accumulate_submerged(
+        verts, faces_arr, fv, g3)
+    return volume, centroid, audit
+
+
+def _accumulate_submerged(verts: np.ndarray, faces_arr: np.ndarray,
+                          fv: np.ndarray, g3: np.ndarray,
+                         ) -> tuple[float, tuple[float, float, float],
+                                    dict]:
 
     fd = fv[faces_arr]
     all_sub = (fd <= 0.0).all(axis=1)
@@ -647,17 +683,38 @@ def buoyancy_mesh_clip(mesh: SkinMesh, att: Attitude, *,
     total, (cx, cy, cz) = _accumulate(verts, all_tris)
     if total <= 0:
         raise SpecValidationError(
-            "attitude domain", att.to_dict(),
+            "submerged volume", float(total),
             "a positive submerged volume",
             "the mesh-clip path accumulated a non-positive submerged "
             "volume; the attitude is outside the hull's usable span.")
-    return {
-        "grad_m3": float(total),
-        "lcb_m": float(cx),        # _accumulate already returns the centroid
-        "vcb_m": float(cz),
+    audit = {
         "n_submerged_faces": int(sub_tris.shape[0] + len(submerged)),
         "n_cap_tris": len(cap_tris),
         "n_cap_loops": len(loops),
+    }
+    return total, (cx, cy, cz), audit
+
+
+def buoyancy_mesh_clip(mesh: SkinMesh, att: Attitude, *,
+                       x_mid_m: float, **plane_flags) -> dict:
+    """Path 2: clip the closed hull polyhedron against the waterplane,
+    accumulate the submerged part + waterplane cap as signed tetrahedra.
+
+    The plane is general (trim AND heel coefficients flow through);
+    the caller owns the band declarations via ``plane_flags``.
+    """
+    plane = _validated_plane(mesh, att, x_mid_m, **plane_flags)
+    verts, faces, kinds = _hull_registry(mesh)
+    volume, (cx, cy, cz), audit = _clip_volume(
+        verts, np.asarray(faces, dtype=np.int64),
+        (plane.a, plane.b, plane.c, plane.d))
+    return {
+        "grad_m3": float(volume),
+        "lcb_m": float(cx),
+        "vcb_m": float(cz),
+        "n_submerged_faces": audit["n_submerged_faces"],
+        "n_cap_tris": audit["n_cap_tris"],
+        "n_cap_loops": audit["n_cap_loops"],
         "face_kinds_kept": sorted(set(kinds)),
         "note": "path 2: closed polyhedron clip, signed tetrahedra",
     }
