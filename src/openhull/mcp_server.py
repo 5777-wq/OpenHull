@@ -56,9 +56,13 @@ __all__ = [
     "taskbook_template_text",
     "tool_check",
     "tool_hull_attitude",
+    "tool_hull_ffd",
     "tool_hull_iges",
     "tool_hull_lines",
+    "tool_hull_model",
     "tool_hull_register",
+    "tool_hull_template",
+    "tool_hull_unfold",
     "tool_optimize",
     "tool_rao",
     "tool_run",
@@ -467,6 +471,7 @@ def tool_hull_lines(
     curve_file: bool = True,
     dxf: bool = False,
     mode: str = "engineering",
+    output_dir: str = "",
     timeout_s: int = _DEFAULT_TIMEOUT_S["hull"],
 ) -> str:
     """Cut true lines-plan curves for a registered hull handle.
@@ -479,8 +484,14 @@ def tool_hull_lines(
     artifact JSON file when ``curve_file`` is true (never into the model
     context).  ``mode="teaching"`` attaches plain-language notes and the
     governing sources; the default engineering contract stays compact.
+    Artifacts land in ``output_dir`` (default ``<cwd>/openhull_out/
+    hull_lines`` — a PERSISTENT directory: the pre-A轮 default wrote
+    into the call's temp dir, which the cleanup deleted before the
+    artifact list was assembled, so deliveries silently vanished).
     Needs the same ``workspace`` ledger path the hull was registered in.
     """
+    out_dir = _default_out(output_dir, "hull_lines")
+    out_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="openhull_mcp_lines_") as tmp:
         ws_path = _workspace_arg(workspace, tmp)
         argv = ["hull-lines", hull_id, "--planes", planes,
@@ -489,11 +500,11 @@ def tool_hull_lines(
             argv.append("--mirror")
         artifacts: dict[str, Path] = {}
         if curve_file:
-            out = Path(tmp) / "curves.json"
+            out = out_dir / "curves.json"
             argv += ["--out", str(out)]
             artifacts["curves.json"] = out
         if dxf:
-            dxf_path = Path(tmp) / "lines_plan.dxf"
+            dxf_path = out_dir / "lines_plan.dxf"
             argv += ["--dxf", str(dxf_path)]
             artifacts["lines_plan.dxf"] = dxf_path
         run = _run_cli(argv, cwd=Path(tmp), timeout_s=timeout_s)
@@ -587,6 +598,8 @@ def tool_hull_template(
 def tool_hull_model(
     file: str,
     mesh_out: str = "",
+    register: str = "",
+    workspace: str = "",
     nu: int = 24,
     nv: int = 24,
     timeout_s: int = _DEFAULT_TIMEOUT_S["hull"],
@@ -597,17 +610,126 @@ def tool_hull_model(
     (the file's OWN units, declared — the official JBC archive is
     millimetres at model scale 1:40; no conversion is applied).  With
     ``mesh_out`` (a file path) the assembled full-hull mesh is also
-    exported as JSON (vertices + triangles).  DECLARED: inspection
-    only — raw multi-patch models do not enter the shared workspace
-    ledger.  Errors (missing/broken file) refuse with the four
+    exported as JSON (vertices + triangles).  With ``register``
+    (a model id) the model is ALSO put under that handle in the model
+    registry beside the ``workspace`` ledger, which is what the local
+    GUI renders (``openhull gui`` shows registered models as
+    patch-coloured views) — raw models still never enter the ledger
+    itself.  Errors (missing/broken file) refuse with the four
     elements via the CLI's stderr.
     """
     argv = ["hull-model", file]
     if mesh_out:
         argv += ["--mesh", mesh_out]
-    argv += ["--nu", str(nu), "--nv", str(nv)]
-    run = _run_cli(argv, cwd=Path.cwd(), timeout_s=timeout_s)
-    return _payload(run)
+    with tempfile.TemporaryDirectory(prefix="openhull_mcp_model_") as tmp:
+        ws_path = _workspace_arg(workspace, tmp) if register else None
+        if register:
+            argv += ["--register", register, "--workspace", ws_path]
+        argv += ["--nu", str(nu), "--nv", str(nv)]
+        run = _run_cli(argv, cwd=Path.cwd(), timeout_s=timeout_s)
+    payload = _payload(run)
+    if register and not workspace:
+        # the registry handle just written dies with the temp ledger's
+        # sibling unless the caller pins the workspace path
+        doc = json.loads(payload)
+        doc["workspace_ephemeral"] = True
+        doc.setdefault("note", "")
+        doc["note"] = str(doc.get("note") or "") + \
+            " (ephemeral ledger: pass `workspace` to keep the model " \
+            "handle the GUI renders)"
+        payload = json.dumps(doc, ensure_ascii=False, indent=2)
+    return payload
+
+
+def tool_hull_ffd(
+    hull_id: str,
+    x_frac: float,
+    amp: float,
+    length_frac: float,
+    as_hull_id: str,
+    label: str = "",
+    workspace: str = "",
+    timeout_s: int = _DEFAULT_TIMEOUT_S["hull"],
+) -> str:
+    """Deform a registered hull with a real FFD breadth bulge/pinch.
+
+    A local breadth variation an offsets-table edit cannot express:
+    every section inside a longitudinal window grows PROPORTIONALLY to
+    its own breadth (``amp`` > 0 fuller, ``amp`` < 0 slimmer —
+    y' = y*(1 + amp*window)), with a raised-cosine taper to zero at
+    the window ends and the CENTRELINE LAYER PINNED: the keel and the
+    stem/stern posts never leave y = 0, and any amp > -1 keeps the
+    shell one side of the centreline (peak growth in metres =
+    ``amp`` x the widest half-breadth at the window centre).  ``x_frac`` = window centre as a share of Lpp (0 = AP, 1 =
+    FP); ``length_frac`` = window length as a share of Lpp.  The
+    deformed table registers under ``as_hull_id`` (NEW handle — the
+    source snapshot stays immutable) and is a FULL ledger citizen:
+    hull_lines / hull_attitude / hull_iges and the GUI all work on it.
+    Output: before/after snapshots plus the FFD declaration (window in
+    ship terms, requested vs realized amplitude, volume change at the
+    same draft).  Needs the same ``workspace`` ledger path the hull
+    was registered in.
+    """
+    with tempfile.TemporaryDirectory(prefix="openhull_mcp_ffd_") as tmp:
+        ws_path = _workspace_arg(workspace, tmp)
+        argv = ["hull-ffd", hull_id,
+                "--bulge", str(x_frac), str(amp), str(length_frac),
+                "--as-hull-id", as_hull_id, "--workspace", ws_path]
+        if label:
+            argv += ["--label", label]
+        run = _run_cli(argv, cwd=Path(tmp), timeout_s=timeout_s)
+    payload = _payload(run)
+    if not workspace:
+        doc = json.loads(payload)
+        doc["workspace_ephemeral"] = True
+        doc.setdefault("note", "")
+        doc["note"] = str(doc["note"]) + " (ephemeral ledger: pass "
+        doc["note"] += "`workspace` to persist hull_id handles)"
+        payload = json.dumps(doc, ensure_ascii=False, indent=2)
+    return payload
+
+
+def tool_hull_unfold(
+    hull_id: str,
+    x_range: str,
+    z_range: str,
+    workspace: str = "",
+    ruling: str = "u",
+    dxf: bool = True,
+    output_dir: str = "",
+    timeout_s: int = _DEFAULT_TIMEOUT_S["hull"],
+) -> str:
+    """Flatten one shell panel of a registered hull (developability
+    gated) and deliver the 1:1 plate DXF.
+
+    ``x_range``/``z_range``: ``lo:hi`` metre windows (from AP / above
+    keel); bounds snap to the tabulated stations/waterlines inside and
+    the snapped window is declared in the result.  ``ruling``: the
+    axis the rulings run on — ``u`` = along the ship (the prismatic
+    midbody convention), ``v`` = girth direction.  A DOUBLY-CURVED
+    panel refuses with its measured normal drift — that refusal is the
+    engineering answer (a doubly curved plate cannot be flattened
+    without stretching), not a tool failure.  With ``dxf`` true the
+    flattened panel lands as a 1:1 metres parts drawing (outline +
+    ruling grid + area annotation) in ``output_dir`` (default
+    ``<cwd>/openhull_out/unfold`` — persistent, so the artifact
+    survives the call).  Needs the same ``workspace`` ledger path the
+    hull was registered in.
+    """
+    argv: list[str] = ["hull-unfold", hull_id, "--x", x_range,
+                       "--z", z_range, "--ruling", ruling]
+    artifacts: dict[str, Path] = {}
+    if dxf:
+        out_dir = _default_out(output_dir, "unfold")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        dxf_path = out_dir / f"plate_{hull_id}.dxf"
+        argv += ["--dxf", str(dxf_path)]
+        artifacts["plate.dxf"] = dxf_path
+    with tempfile.TemporaryDirectory(prefix="openhull_mcp_unf_") as tmp:
+        ws_path = _workspace_arg(workspace, tmp)
+        argv += ["--workspace", ws_path]
+        run = _run_cli(argv, cwd=Path(tmp), timeout_s=timeout_s)
+    return _payload(run, artifacts=artifacts)
 
 
 def tool_hull_iges(
@@ -618,16 +740,19 @@ def tool_hull_iges(
 ) -> str:
     """Export a registered hull's fitted skin as IGES entity 128.
 
-    The file lands in ``output_dir`` (or the call's temp dir, delivered
-    as an artifact path either way) and round-trips through the
+    The file lands in ``output_dir`` (default ``<cwd>/openhull_out/
+    hull_iges`` — persistent, so the artifact path stays alive after
+    the call; the pre-A轮 default used the call's deleted temp dir and
+    the delivery silently vanished) and round-trips through the
     packaged reader.  Needs the same ``workspace`` ledger path the hull
     was registered in.
     """
+    out_dir = (Path(output_dir).expanduser() if output_dir
+               else _default_out("", "hull_iges"))
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out = out_dir / "skin.igs"
     with tempfile.TemporaryDirectory(prefix="openhull_mcp_iges_") as tmp:
         ws_path = _workspace_arg(workspace, tmp)
-        out_dir = Path(output_dir).expanduser() if output_dir else Path(tmp)
-        out_dir.mkdir(parents=True, exist_ok=True)
-        out = out_dir / "skin.igs"
         run = _run_cli(["hull-iges", hull_id, "--out", str(out),
                         "--workspace", ws_path],
                        cwd=Path(tmp), timeout_s=timeout_s)
@@ -682,7 +807,14 @@ def build_server():
             "optional Lackenby Cb/LCB target and an advisory ship-type "
             "fit report (Stage 2); openhull_hull_model inspects a "
             "multi-patch IGES file (as-modelled units declared, not "
-            "registered into the ledger).  The toolchain "
+            "registered into the ledger) and can put it under a model "
+            "handle the local GUI renders.  openhull_hull_ffd "
+            "deforms a registered hull with a real FFD breadth "
+            "bulge/pinch and registers the result under a NEW handle; "
+            "openhull_hull_unfold flattens one shell panel "
+            "(developability gated - a doubly-curved panel refuses "
+            "with its measured drift) and delivers the 1:1 plate DXF. "
+            "The toolchain "
             "refuses out-of-applicability inputs with a stated reason — "
             "never bypass a refusal by editing the guard; fix the task "
             "book.  Stability criteria outcomes are reported, never "
@@ -704,6 +836,8 @@ def build_server():
         (tool_hull_iges, "openhull_hull_iges"),
         (tool_hull_template, "openhull_hull_template"),
         (tool_hull_model, "openhull_hull_model"),
+        (tool_hull_ffd, "openhull_hull_ffd"),
+        (tool_hull_unfold, "openhull_hull_unfold"),
     ):
         mcp.tool(name=name)(fn)
     mcp.resource("openhull://taskbook-template")(taskbook_template_text)

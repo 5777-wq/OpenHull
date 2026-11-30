@@ -39,7 +39,18 @@ const state = {
   linesCtrl: null,
   draftTimer: null,
   trimTimer: null,
+  modelId: "",        // A轮: multi-patch IGES direct view
+  modelGroup: null,
+  unfoldCtrl: null,
+  unfoldDoc: null,
 };
+
+/* A轮 patch palette: one hue per patch image so the multi-patch
+ * assembly reads at a glance (JBC = 45 patches -> 45 hues). */
+function patchColor(i) {
+  const hue = (i * 47) % 360;
+  return new THREE.Color().setHSL(hue / 360, 0.52, 0.60);
+}
 
 /* 2D Lines independent per-view interactive camera state */
 const linesCam = {
@@ -777,6 +788,240 @@ function showWater(draftM, trimDeg) {
 }
 
 /* ------------------------------------------------------------------ */
+/* A轮: multi-patch IGES direct view + plate unfolding card           */
+function disposeHullStage() {
+  disposeObject(state.hullGroup);
+  disposeObject(state.hullWire);
+  disposeObject(state.stageGrid);
+  disposeObject(state.dockShadowPlane);
+  disposeObject(state.lines3dGroup);
+  disposeObject(state.waterMesh);
+  disposeObject(state.waterFrame);
+  state.hullGroup = null;
+  state.outerMeshes = [];
+  state.innerMeshes = [];
+  state.deckCapMesh = null;
+  state.hullWire = null;
+  state.lines3dGroup = null;
+  state.stageGrid = null;
+  state.dockShadowPlane = null;
+  state.waterMesh = null;
+  state.waterFrame = null;
+}
+
+function setHullPanelsVisible(visible) {
+  // the draft/trim sliders, the unfold card and the 3D snapshot export
+  // are all bound to the LEDGER hull; during multi-patch model view
+  // they would silently act on the previous ship (review round)
+  for (const id of ["hydroSection", "trimSection", "unfoldCard"]) {
+    const el = document.getElementById(id);
+    if (el) el.hidden = !visible;
+  }
+  $("snapshotBtn").hidden = !visible;
+}
+
+async function showModel(modelId) {
+  const doc = await api(`/api/model/${encodeURIComponent(modelId)}`);
+  state.modelId = modelId;
+  disposeHullStage();
+  disposeObject(state.modelGroup);
+  state.modelGroup = null;
+  setHullPanelsVisible(false);
+  clearUnfoldCard();
+
+  const { vertices, triangles, tri_patch: triPatch, patch_spans: spans,
+          grid_shapes: shapes } = doc.mesh;
+  const posAttr = new THREE.Float32BufferAttribute(vertices.flatMap((v) => v), 3);
+
+  // group triangle indices per patch image -> one coloured mesh each
+  const perImage = new Map();
+  triangles.forEach((f, ti) => {
+    const k = triPatch[ti];
+    if (!perImage.has(k)) perImage.set(k, []);
+    perImage.get(k).push(f);
+  });
+  const group = new THREE.Group();
+  for (const [k, faces] of [...perImage.entries()].sort((a, b) => a[0] - b[0])) {
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute("position", posAttr);
+    geom.setIndex(faces.flat());
+    geom.computeVertexNormals();
+    const mesh = new THREE.Mesh(geom, new THREE.MeshStandardMaterial({
+      color: patchColor(k),
+      metalness: 0.18,
+      roughness: 0.55,
+      side: THREE.DoubleSide,   // as-modelled patch orientation varies
+    }));
+    group.add(mesh);
+  }
+  // patch boundary loops: the seam grid straight from grid_shapes
+  const lineMat = new THREE.LineBasicMaterial({
+    color: 0xeaf2fb, transparent: true, opacity: 0.38,
+  });
+  spans.forEach(([start], k) => {
+    const [rows, cols] = shapes[k];
+    const at = (r, c) => vertices[start + r * cols + c];
+    const loop = [];
+    for (let c = 0; c < cols; c++) loop.push(at(0, c));
+    for (let r = 1; r < rows; r++) loop.push(at(r, cols - 1));
+    for (let c = cols - 2; c >= 0; c--) loop.push(at(rows - 1, c));
+    for (let r = rows - 2; r >= 1; r--) loop.push(at(r, 0));
+    if (loop.length < 3) return;
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute("position", new THREE.Float32BufferAttribute(
+      loop.flatMap((p) => p), 3));
+    group.add(new THREE.LineLoop(geom, lineMat));
+  });
+
+  let minX = Infinity, maxX = -Infinity;
+  let minY = Infinity, maxY = -Infinity;
+  let minZ = Infinity, maxZ = -Infinity;
+  for (const [x, y, z] of vertices) {
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+  }
+  const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2, cz = (minZ + maxZ) / 2;
+  const span = Math.max(maxX - minX, maxY - minY, maxZ - minZ, 1);
+  state.modelGroup = group;
+  scene3d.add(group);
+  orbitHome.cx = cx; orbitHome.cy = cy; orbitHome.cz = cz;
+  orbitHome.dist = span * 1.5;
+  Object.assign(orbitTarget, {
+    yaw: CAM_PRESETS.iso.yaw, pitch: CAM_PRESETS.iso.pitch,
+    cx, cy, cz, dist: orbitHome.dist,
+  });
+  Object.assign(orbitCur, orbitTarget);
+  $("viewportTitle").textContent =
+    `多片模型直视 · ${modelId}（${doc.patch_count} 片 · 模型自身单位）`;
+  $("hudAttitude").textContent = doc.note;
+}
+
+function clearModelView() {
+  if (state.modelGroup) {
+    disposeObject(state.modelGroup);
+    state.modelGroup = null;
+  }
+  state.modelId = "";
+  $("modelSelect").value = "";
+  $("hudAttitude").textContent = "";
+}
+
+function clearUnfoldCard() {
+  state.unfoldDoc = null;
+  const canvas = $("unfoldCanvas");
+  if (canvas) {
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+  }
+  $("unfoldTable").innerHTML = "";
+  $("unfoldArea").textContent = "—";
+}
+
+async function refreshUnfold() {
+  if (!state.hullId || !state.snapshot || state.modelId) return;
+  if (state.unfoldCtrl) state.unfoldCtrl.abort();
+  const ctrl = new AbortController();
+  state.unfoldCtrl = ctrl;
+  const x = $("unfoldX").value.trim();
+  const z = $("unfoldZ").value.trim();
+  if (!x || !z) return;
+  const ruling = $("unfoldRuling").value;
+  try {
+    const doc = await api(
+      `/api/hull/${encodeURIComponent(state.hullId)}/unfold?x=${encodeURIComponent(x)}&z=${encodeURIComponent(z)}&ruling=${ruling}`,
+      ctrl.signal);
+    state.unfoldDoc = doc;
+    drawUnfold(doc);
+    const rows = [
+      ["板块窗口",
+       `${doc.panel.x_used_m[0].toFixed(1)}–${doc.panel.x_used_m[1].toFixed(1)} m × ` +
+       `${doc.panel.z_used_m[0].toFixed(1)}–${doc.panel.z_used_m[1].toFixed(1)} m`],
+      ["三维面积", fmtCell(doc.area_3d_m2.toFixed(2), "m²")],
+      ["平铺面积", fmtCell(doc.area_flat_m2.toFixed(2), "m²")],
+      ["面积差", fmtCell((doc.area_rel_diff * 100).toFixed(4), "%")],
+      ["对角残差", fmtCell(doc.max_diag_residual_m.toExponential(2), "m")],
+    ];
+    $("unfoldTable").innerHTML = rows
+      .map((r) => `<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`)
+      .join("");
+    $("unfoldArea").textContent = `${doc.area_flat_m2.toFixed(1)} m²`;
+  } catch (err) {
+    if (err.isRefusal) {
+      // a refused window must not leave the PREVIOUS panel's drawing
+      // and numbers next to the red error (review round)
+      clearUnfoldCard();
+    }
+    if (err.name !== "AbortError" && !err.isRefusal) throw err;
+  }
+}
+
+function drawUnfold(doc) {
+  const canvas = $("unfoldCanvas");
+  if (!canvas) return;
+  const rect = canvas.getBoundingClientRect();
+  const cssW = Math.max(40, Math.round(rect.width) || 240);
+  const cssH = Math.max(40, Math.round(rect.height) || 150);
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.round(cssW * dpr);
+  canvas.height = Math.round(cssH * dpr);
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cssW, cssH);
+
+  const flat = doc.flat;                     // (N, M, 2)
+  let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
+  for (const row of flat) for (const [u, v] of row) {
+    if (u < u0) u0 = u; if (u > u1) u1 = u;
+    if (v < v0) v0 = v; if (v > v1) v1 = v;
+  }
+  const spanU = Math.max(u1 - u0, 1e-9);
+  const spanV = Math.max(v1 - v0, 1e-9);
+  const pad = 10;
+  const scale = Math.min((cssW - pad * 2) / spanU, (cssH - pad * 2) / spanV);
+  const ox = (cssW - spanU * scale) / 2;
+  const oy = (cssH - spanV * scale) / 2;
+  const px = (p) => ox + (p[0] - u0) * scale;
+  const py = (p) => cssH - (oy + (p[1] - v0) * scale);  // canvas y down
+
+  ctx.strokeStyle = "rgba(96, 165, 250, 0.35)";
+  ctx.lineWidth = 0.8;
+  for (let i = 0; i < flat.length; i++) {           // rulings (constant i)
+    ctx.beginPath();
+    for (let j = 0; j < flat[i].length; j++) {
+      const p = flat[i][j];
+      if (j === 0) ctx.moveTo(px(p), py(p));
+      else ctx.lineTo(px(p), py(p));
+    }
+    ctx.stroke();
+  }
+  for (let j = 0; j < flat[0].length; j++) {        // butts (constant j)
+    ctx.beginPath();
+    for (let i = 0; i < flat.length; i++) {
+      const p = flat[i][j];
+      if (i === 0) ctx.moveTo(px(p), py(p));
+      else ctx.lineTo(px(p), py(p));
+    }
+    ctx.stroke();
+  }
+  const outline = [];
+  for (let j = 0; j < flat[0].length; j++) outline.push(flat[0][j]);
+  for (let i = 1; i < flat.length; i++) outline.push(flat[i][flat[0].length - 1]);
+  for (let j = flat[0].length - 2; j >= 0; j--) outline.push(flat[flat.length - 1][j]);
+  for (let i = flat.length - 2; i >= 1; i--) outline.push(flat[i][0]);
+  ctx.strokeStyle = "#7dd3fc";
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  outline.forEach((p, k) => {
+    if (k === 0) ctx.moveTo(px(p), py(p));
+    else ctx.lineTo(px(p), py(p));
+  });
+  ctx.closePath();
+  ctx.stroke();
+}
+
+/* ------------------------------------------------------------------ */
 /* HiDPI 2D lines plan (Free!SHIP / naval engineering standard)       */
 /* - Body Plan (left): aft-body left (-y), fore-body right (+y), CL   */
 /* - Sheer Plan (top-right): vertical stations, waterlines, buttocks  */
@@ -1365,6 +1610,13 @@ async function refreshHull() {
   const snap = doc.snapshot;
   renderVesselDims(snap);
   resetLinesView();
+  if (state.modelGroup) {
+    disposeObject(state.modelGroup);
+    state.modelGroup = null;
+    state.modelId = "";
+    $("modelSelect").value = "";
+    $("hudAttitude").textContent = "";
+  }
 
   const slider = $("draftSlider");
   slider.min = Math.round(snap.draft_m * 100);
@@ -1386,6 +1638,15 @@ async function refreshHull() {
 
   updateHudAttitude();
   showHull(doc.mesh, doc.snapshot);
+  setHullPanelsVisible(true);
+  // A轮: prefill the plate-unfold window from this ship's principals
+  // but do NOT auto-run it - the default window sits midship where a
+  // conventional shell is doubly curved, so auto-running just opened
+  // the page with a red refusal nobody asked for (review round)
+  clearUnfoldCard();
+  $("unfoldX").value =
+    `${(snap.lpp_m * 0.25).toFixed(0)}:${(snap.lpp_m * 0.75).toFixed(0)}`;
+  $("unfoldZ").value = `0:${(snap.draft_m / 2).toFixed(1)}`;
   await Promise.allSettled([refreshHydro(), refreshLines()]);
 }
 
@@ -1480,6 +1741,20 @@ async function refreshLines() {
   }
 }
 
+async function refreshModelList() {
+  const doc = await api("/api/models");
+  const select = $("modelSelect");
+  const ids = doc.models.map((m) => m.model_id);
+  $("modelPicker").hidden = ids.length === 0;
+  select.innerHTML = `<option value="">多片模型（直视）</option>` + ids
+    .map((id) => {
+      const m = doc.models.find((x) => x.model_id === id);
+      return `<option value="${id}">${id}（${m.patch_count ?? "?"} 片）</option>`;
+    })
+    .join("");
+  if (state.modelId && ids.includes(state.modelId)) select.value = state.modelId;
+}
+
 async function refreshHullList(keep) {
   const doc = await api("/api/hulls");
   const select = $("hullSelect");
@@ -1489,6 +1764,7 @@ async function refreshHullList(keep) {
     : `<option value="">（登记一条船后出现在这里）</option>`;
   if (current && doc.hull_ids.includes(current)) select.value = current;
   state.hullId = select.value || "";
+  await refreshModelList();
   if (state.hullId) {
     await refreshHull();
   } else {
@@ -1506,7 +1782,7 @@ async function refreshHullList(keep) {
 /* ------------------------------------------------------------------ */
 /* Single-file 3D snapshot export (opens completely offline)          */
 async function exportSnapshot() {
-  if (!state.mesh) return;
+  if (!state.mesh || state.modelId) return;   // model view has no snapshot
   const three = await (await fetch("/static/three.min.js")).text();
   const meshJson = JSON.stringify(state.mesh);
   const linesJson = JSON.stringify(state.linesGroups || {});
@@ -1626,7 +1902,7 @@ function initLiveSync() {
 }
 
 function scheduleDraft() {
-  if (!state.hullId) return;
+  if (!state.hullId || state.modelId) return;
   const slider = $("draftSlider");
   syncRangeTrack(slider);
   const draft = Number(slider.value) / 1000;
@@ -1640,7 +1916,7 @@ function scheduleDraft() {
 }
 
 function scheduleTrim() {
-  if (!state.hullId || !state.snapshot) return;
+  if (!state.hullId || !state.snapshot || state.modelId) return;
   const slider = $("trimSlider");
   syncRangeTrack(slider);
   const draft = Number($("draftSlider").value) / 1000;
@@ -1669,6 +1945,7 @@ async function init() {
   }
   window.addEventListener("resize", () => {
     if (state.linesGroups && state.snapshot) drawLines(state.linesGroups, state.snapshot);
+    if (state.unfoldDoc) drawUnfold(state.unfoldDoc);
   });
 
   document.querySelectorAll(".tool-btn[data-tool]").forEach((btn) => {
@@ -1719,6 +1996,22 @@ async function init() {
     clearError();
     await refreshHull();
   });
+  $("modelSelect").addEventListener("change", async () => {
+    const id = $("modelSelect").value;
+    clearError();
+    if (id) {
+      await showModel(id);
+    } else if (state.hullId) {
+      state.modelId = "";
+      await refreshHull();      // rebuild the hull stage on the way back
+    }
+  });
+  $("unfoldBtn").addEventListener("click", refreshUnfold);
+  for (const id of ["unfoldX", "unfoldZ"]) {
+    $(id).addEventListener("keydown", (e) => {
+      if (e.key === "Enter") refreshUnfold();
+    });
+  }
   $("draftSlider").addEventListener("input", scheduleDraft);
   $("trimSlider").addEventListener("input", scheduleTrim);
   $("modeTeaching").addEventListener("change", () => {

@@ -107,10 +107,13 @@ Claude Desktop 相同的 JSON（字段名以该 harness 文档为准；stdio +
 | `openhull_hull_attitude` | 按句柄算带纵倾水线面的排水量/浮心/水线面要素（双路径互校） | 十秒级 |
 | `openhull_hull_iges` | 按句柄导出曲面蒙皮 IGES 实体 128 | 秒~十秒级 |
 | `openhull_hull_template` | 参数化造船：注册母型（series60/jbc）→母船缩放→Lackenby 调 Cb/LCB→入台账；可选船型统计适配建议（建议性） | 十秒级 |
-| `openhull_hull_model` | 检视多片 IGES 模型：片数/按建模单位的包围盒（显式不换算）/可选导出网格 JSON；**不入台账**（声明项） | 秒~十秒级 |
+| `openhull_hull_model` | 检视多片 IGES 模型：片数/按建模单位的包围盒（显式不换算）/可选导出网格 JSON；`register` 参数可把模型登记进台账旁的模型登记簿（`openhull gui` 页面即可直视）；**模型本身仍不入台账**（声明项） | 秒~十秒级 |
+| `openhull_hull_ffd` | 真 FFD 局部鼓包/收窄变形（余弦纵窗，比例增长：各站按自身半宽 ×(1+amp·窗)，中线层钉死=龙骨/艏艉柱永不离中线），变形结果入台账成新句柄——型线/浮态/GUI 全链可用 | 十秒级 |
+| `openhull_hull_unfold` | 板材展开：取表内一块右舷板格做可展性判定并平铺（双曲率板带实测漂移角拒绝=答案），交付 1:1 米制板件 DXF | 秒~十秒级 |
 
-> **版本提示**：`openhull_hull_*` 句柄工具（Stage 1 起）与
+> **版本提示**：`openhull_hull_*` 句柄工具（Stage 1 起）、
 > `openhull_hull_template` / `openhull_hull_model`（Stage 2 接线轮
+> 新增）与 `openhull_hull_ffd` / `openhull_hull_unfold`（A 轮
 > 新增）**尚未随
 > v1.11.0 发布**——照上面安装命令装 `@v1.11.0` 的环境里没有它们；要用请
 > 从 `@main` 源码安装（`uv tool install "git+...@main" --extra mcp`），
@@ -139,7 +142,12 @@ Claude Desktop 相同的 JSON（字段名以该 harness 文档为准；stdio +
    `openhull_hull_template` 参数化造一条新船 →
    `openhull_hull_lines` / `openhull_hull_attitude` / `openhull_hull_iges`
    按句柄作业（教学出料加 `mode="teaching"`）；
-7. 衡准是否否决方案：报告给船舶工程师，由人拍板。
+7. 船型改一版走 `openhull_hull_ffd`（局部鼓包/收窄，结果成新句柄）；
+   舾装件备料走 `openhull_hull_unfold`（可展性门禁 + 1:1 板件 DXF）；
+   多片 IGES 想在本地工作台页面直视：`openhull_hull_model` 传
+   `register` 把模型登记进登记簿，`openhull gui` 页面顶栏即出现
+   多片模型下拉（按片一色 + 片界描边，按建模单位显示）；
+8. 衡准是否否决方案：报告给船舶工程师，由人拍板。
 
 ## 工具输出的统一形状
 

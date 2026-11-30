@@ -794,3 +794,80 @@ input[type="range"]::-moz-range-thumb {
     overflow: visible;
   }
 }
+
+
+/* ------------------------------------------------------------------ */
+/* A轮: multi-patch model picker + plate unfolding card               */
+.model-wrap select {
+  min-width: 210px;
+  color: var(--ink-secondary);
+}
+
+.unfold-inputs {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.unfold-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+  flex: 1;
+}
+
+.unfold-input {
+  width: 100%;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  padding: 5px 8px;
+}
+
+.unfold-input:focus {
+  outline: none;
+  border-color: var(--accent-border);
+}
+
+.unfold-btn {
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-radius: var(--radius-sm);
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 6px 14px;
+  cursor: pointer;
+}
+
+.unfold-btn:hover {
+  filter: brightness(1.15);
+}
+
+.unfold-note {
+  margin: 0 0 8px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--ink-muted);
+}
+
+.unfold-stage {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: rgba(0, 0, 0, 0.22);
+  height: 130px;
+  margin-bottom: 6px;
+  overflow: hidden;
+}
+
+#unfoldCanvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}

@@ -45,6 +45,8 @@ from .intersections import (
     parse_plane_spec,
     skin_mesh,
 )
+from .model_registry import load_registry, registry_path_for
+from .plate_unfold import table_panel_grid, unfold_panel
 from .surface import fit_offsets_surface
 from .spec import SpecValidationError
 from .teaching import TEACHING_NOTES
@@ -62,6 +64,11 @@ _STATIC_ASSETS = ("index.html", "app.js", "style.css", "three.min.js")
 
 MESH_NU, MESH_NV = 200, 80      # display calibre (declared in /api/hull)
 
+#: multi-patch model display calibre (A轮): per patch, so the official
+#: 45-patch JBC archive lands near 30k vertices - smooth enough to read
+#: the patch seams, light enough for the loopback JSON round trip
+MODEL_NU, MODEL_NV = 24, 24
+
 
 @dataclass(frozen=True)
 class _ApiError(Exception):
@@ -78,12 +85,19 @@ class _ApiError(Exception):
 
 
 def _ledger_fingerprint(path: str) -> str:
-    """mtime+size of the ledger file (the live-sync trigger)."""
-    try:
-        stat = Path(path).stat()
-        return f"{stat.st_mtime_ns}:{stat.st_size}"
-    except OSError:
-        return "missing"
+    """mtime+size of the ledger AND its model registry (the live-sync
+    trigger).  The registry beside the ledger is part of the served
+    state since the A轮: registering a multi-patch model from the CLI
+    while the workbench is open must refresh the page exactly like a
+    hull registration does (review round, 2026-11-30)."""
+    sigs = []
+    for candidate in (Path(path), Path(str(path) + ".models.json")):
+        try:
+            stat = candidate.stat()
+            sigs.append(f"{stat.st_mtime_ns}:{stat.st_size}")
+        except OSError:
+            sigs.append("missing")
+    return "|".join(sigs)
 
 
 def _load_workspace(path: str) -> Workspace:
@@ -95,6 +109,26 @@ def _load_workspace(path: str) -> Workspace:
     if Path(path).is_file():
         return Workspace.load(path)
     return Workspace()
+
+
+def _span(spec: str, name: str) -> tuple[float, float]:
+    """A ``lo:hi`` metre window (the unfold card's x/z inputs)."""
+    parts = str(spec).split(":")
+    if len(parts) != 2:
+        raise _ApiError(
+            f"{name} span", spec, "lo:hi  (e.g. 40:60)",
+            "the panel window is two colon-separated metre values.")
+    try:
+        lo, hi = float(parts[0]), float(parts[1])
+    except ValueError as error:
+        raise _ApiError(
+            f"{name} span", spec, "lo:hi  (e.g. 40:60)",
+            "both bounds must be numbers.") from error
+    if not hi > lo:
+        raise _ApiError(
+            f"{name} span", spec, "lo < hi",
+            f"got lo {lo} / hi {hi}; an empty span covers no panel.")
+    return lo, hi
 
 
 class GuiServer:
@@ -110,6 +144,10 @@ class GuiServer:
         self._mesh_cache: dict[tuple, tuple] = {}
         self._groups_cache: dict[tuple, dict[str, list[int]]] = {}
         self._lines_cache: dict[tuple, dict] = {}
+        # multi-patch model bundles (A轮): key (model_id, file
+        # fingerprint, nu, nv) -> mesh doc; assembling 45 patches costs
+        # seconds, the cache keeps slider-free model browsing instant
+        self._model_cache: dict[tuple, dict] = {}
 
         class Handler(_GuiHandler):
             pass
@@ -173,6 +211,72 @@ class GuiServer:
             + table.waterlines.tobytes()
             + table.half_breadths.tobytes()
         ).hexdigest()
+
+    @staticmethod
+    def _file_sig(path: str) -> str:
+        try:
+            stat = Path(path).stat()
+            return f"{stat.st_mtime_ns}:{stat.st_size}"
+        except OSError:
+            return "missing"
+
+    def model_bundle(self, model_id: str) -> dict:
+        """The cached multi-patch mesh doc for one registered model.
+
+        The registry (beside the ledger) is the ONLY source of file
+        paths - a route that took an arbitrary path would hand this
+        loopback server's file reader to any local web page.  The mesh
+        is served in the model's OWN units, declared in the doc.
+        """
+        registry = load_registry(registry_path_for(self.workspace))
+        entry = registry["models"].get(model_id)
+        if entry is None:
+            known = ", ".join(registry["models"]) or "(none)"
+            raise _ApiError(
+                "model_id", model_id,
+                f"one of the registered models: {known}",
+                "no model is registered under this handle; register one "
+                "with `openhull hull-model FILE --register MODEL_ID`.")
+        source = str(entry.get("file", ""))
+        key = (model_id, self._file_sig(source), MODEL_NU, MODEL_NV)
+        with self._cache_lock:
+            cached = self._model_cache.get(key)
+        if cached is not None:
+            return cached
+        from .hull_mesh import assemble_model_mesh
+        from .hull_model import HullModel
+
+        model = HullModel.from_iges(source, name=str(
+            entry.get("name", model_id)))
+        mesh = assemble_model_mesh(model, nu=MODEL_NU, nv=MODEL_NV)
+        tri_patch: list[int] = []
+        for index, (_start, _count) in enumerate(mesh.patch_spans):
+            rows, cols = mesh.grid_shapes[index]
+            tri_patch.extend([index] * (2 * (rows - 1) * (cols - 1)))
+        doc = {
+            "ok": True,
+            "model_id": model_id,
+            "name": model.name,
+            "patch_count": len(model.patches()),
+            "symmetry": model.symmetry.to_dict(),
+            "file": Path(source).name,
+            "mesh": {
+                "vertices": [[float(c) for c in v] for v in mesh.vertices],
+                "triangles": [[int(a) for a in t] for t in mesh.triangles],
+                "tri_patch": tri_patch,
+                "patch_images": list(mesh.patch_images),
+                "patch_spans": [list(s) for s in mesh.patch_spans],
+                "grid_shapes": [list(s) for s in mesh.grid_shapes],
+                "calibre": {"nu": MODEL_NU, "nv": MODEL_NV},
+            },
+            "note": ("as-modelled units, no conversion (the official "
+                     "JBC archive is millimetres at model scale 1:40); "
+                     "raw multi-patch models stay OUT of the shared "
+                     "ledger - this is a viewer, not a snapshot"),
+        }
+        with self._cache_lock:
+            self._model_cache[key] = doc
+        return doc
 
     def url(self) -> str:
         return f"http://127.0.0.1:{self.port}/"
@@ -250,6 +354,11 @@ class _GuiHandler(BaseHTTPRequestHandler):
                         "only; arbitrary file reads refuse.")
             elif path == "/api/hulls":
                 self._api_hulls()
+            elif path == "/api/models":
+                self._api_models()
+            elif path.startswith("/api/model/"):
+                self._send_json(self.server_ref.model_bundle(
+                    path.removeprefix("/api/model/")))
             elif path.startswith("/api/hull/"):
                 self._api_hull(path.removeprefix("/api/hull/"))
             elif path == "/events":
@@ -257,6 +366,7 @@ class _GuiHandler(BaseHTTPRequestHandler):
             else:
                 raise _ApiError(
                     "route", path, "/, /static/<asset>, /api/hulls, "
+                    "/api/models, /api/model/<id>, "
                     "/api/hull/<id>[...] or /events",
                     "unknown route.")
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
@@ -290,6 +400,22 @@ class _GuiHandler(BaseHTTPRequestHandler):
                          "workspace": self.server_ref.workspace,
                          "mode_note": ("empty ledger: register a hull "
                                        "with `openhull hull-register`")})
+
+    def _api_models(self) -> None:
+        """The registered multi-patch models (identity only - geometry
+        loads through /api/model/<id> on demand)."""
+        registry = load_registry(registry_path_for(self.server_ref.workspace))
+        models = []
+        for model_id, entry in registry["models"].items():
+            bounds = entry.get("bounds_model_units") or {}
+            models.append({
+                "model_id": model_id,
+                "file": Path(str(entry.get("file", ""))).name,
+                "patch_count": entry.get("patch_count"),
+                "symmetry": entry.get("symmetry"),
+                "bounds_model_units": bounds,
+            })
+        self._send_json({"ok": True, "models": models})
 
     def _hull_parts(self, rest: str) -> tuple[str, str]:
         """'s60/lines' -> ('s60', 'lines'); 's60' -> ('s60', '')."""
@@ -372,11 +498,36 @@ class _GuiHandler(BaseHTTPRequestHandler):
             if query.get("mode") == "teaching":
                 doc["teaching"] = TEACHING_NOTES["hydrostatics"]
             self._send_json(doc)
+        elif action == "unfold":
+            # A轮: the plate-unfolding card - one shell panel, gated by
+            # the developability diagnostic INSIDE unfold_panel (a
+            # doubly-curved panel refuses with its measured drift and
+            # the workbench displays that refusal verbatim)
+            query = self._query()
+            table = ws.table(hull_id)
+            x_lo, x_hi = _span(query.get("x", ""), "x")
+            z_lo, z_hi = _span(query.get("z", ""), "z")
+            points, meta = table_panel_grid(table, (x_lo, x_hi),
+                                            (z_lo, z_hi))
+            report = unfold_panel(points, ruling=query.get("ruling", "u"))
+            self._send_json({
+                "ok": True,
+                "hull_id": hull_id,
+                "ruling": query.get("ruling", "u"),
+                "panel": meta,
+                "area_3d_m2": float(report.area_3d_m2),
+                "area_flat_m2": float(report.area_2d_m2),
+                "area_rel_diff": float(report.area_rel_diff),
+                "max_diag_residual_m": float(report.max_diag_residual_m),
+                "grid_shape": list(points.shape[:2]),
+                "flat": [[list(p) for p in row]
+                         for row in report.unfolded],
+            })
         else:
             raise _ApiError(
                 "route", rest,
-                "a hull handle optionally followed by /lines or "
-                "/hydrostatics",
+                "a hull handle optionally followed by /lines, "
+                "/hydrostatics or /unfold",
                 "unknown hull route.")
 
     # ------------------------------------------------------------- SSE

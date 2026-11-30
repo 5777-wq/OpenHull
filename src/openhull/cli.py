@@ -51,7 +51,8 @@ from .geometry import (
     load_parent_offsets,
     parent_hull_defaults_applied,
 )
-from .hydrostatics import hydrostatic_draft_rows, hydrostatics_table
+from .hydrostatics import (hydrostatic_draft_rows, hydrostatics_at,
+                           hydrostatics_table)
 from .attitude import (
     Attitude,
     buoyancy_at_attitude,
@@ -65,7 +66,7 @@ from .intersections import (
     parse_plane_spec,
     skin_mesh,
 )
-from .drawing import save_lines_plan_dxf
+from .drawing import save_lines_plan_dxf, save_plate_dxf
 from .hull_import import load_offsets_grid_csv
 from .hull_templates import build_template
 from .surface import fit_offsets_surface, raw_offsets_for_drawing
@@ -1541,6 +1542,27 @@ def _run_hull_model(args) -> int:
         doc["mesh_file"] = args.mesh
         doc["mesh_vertices"] = int(len(mesh.vertices))
         doc["mesh_triangles"] = int(len(mesh.triangles))
+    if args.register:
+        # A轮: put the model under a handle in the registry beside the
+        # ledger - the workbench then renders it WITHOUT this process
+        # (the registry carries the identity, the file stays the truth)
+        from .model_registry import register_model, registry_path_for
+
+        lo, hi = mesh.bounds()
+        registry = register_model(
+            registry_path_for(args.workspace), args.register, {
+                "file": str(Path(args.file).resolve()),
+                "name": model.name,
+                "patch_count": len(model.patches()),
+                "symmetry": model.symmetry.to_dict(),
+                "bounds_model_units": {
+                    "min": [round(float(v), 3) for v in lo],
+                    "max": [round(float(v), 3) for v in hi],
+                },
+            })
+        doc["registered_model_id"] = args.register
+        doc["registry"] = str(registry_path_for(args.workspace))
+        doc["registered_models"] = sorted(registry["models"])
     print(json.dumps(doc, ensure_ascii=False, indent=2))
     return 0
 
@@ -1694,6 +1716,106 @@ def _run_hull_iges(args) -> int:
         "mode": "engineering",
     }, ensure_ascii=False, indent=2))
     print(f"IGES -> {out}", file=sys.stderr)
+    return 0
+
+
+def _parse_span(spec: str, name: str) -> tuple[float, float]:
+    """A ``lo:hi`` panel window in metres (A轮 hull-unfold)."""
+    parts = str(spec).split(":")
+    if len(parts) != 2:
+        raise SpecValidationError(
+            f"{name} span", spec, "lo:hi  (e.g. 40:60)",
+            "the panel window is two colon-separated metre values: the "
+            "lower and the upper bound.")
+    try:
+        lo, hi = float(parts[0]), float(parts[1])
+    except ValueError as error:
+        raise SpecValidationError(
+            f"{name} span", spec, "lo:hi  (e.g. 40:60)",
+            "both bounds must be numbers.") from error
+    if not hi > lo:
+        raise SpecValidationError(
+            f"{name} span", spec, "lo < hi",
+            f"got lo {lo} / hi {hi}; an empty span covers no panel.")
+    return lo, hi
+
+
+def _run_hull_ffd(args) -> int:
+    """hull-ffd: a local breadth bulge/pinch of a registered hull as
+    REAL FFD; the deformed table registers under a NEW handle, so the
+    variation is a first-class ledger citizen (lines, attitude, IGES,
+    GUI all work on it)."""
+    from .hull_ffd import bulge_table
+
+    ws = Workspace.load(args.workspace)
+    snap = ws.hull(args.hull_id)
+    table = ws.table(args.hull_id)
+    x_frac, amp, length_frac = (float(v) for v in args.bulge)
+    new_table, report = bulge_table(
+        table, x_frac=x_frac, amp=amp, length_frac=length_frac)
+    hydro_after = hydrostatics_at(new_table, snap.draft_m)
+    snap_new = ws.register_hull(new_table, args.as_hull_id, label=args.label)
+    target = ws.save(args.workspace)
+    doc = {
+        "ok": True,
+        "source": snap.to_dict(),
+        "deformed": snap_new.to_dict(),
+        "ffd": {
+            **report,
+            "volume_before_m3": float(snap.volume_m3),
+            "volume_after_m3": float(hydro_after.displacement_volume),
+            "volume_rel_change": round(
+                (hydro_after.displacement_volume - snap.volume_m3)
+                / snap.volume_m3, 6),
+            "evaluated_at_draft_m": float(snap.draft_m),
+        },
+        "workspace": str(target),
+        "hull_ids": list(ws.hull_ids()),
+        "mode": "engineering",
+        "note": _WORKSPACE_NOTE + "; the deformed hull is a full "
+                "ledger citizen - hull-lines/hull-attitude/hull-iges/"
+                "gui all address it by its new handle",
+    }
+    print(json.dumps(doc, ensure_ascii=False, indent=2))
+    print(f"workspace ledger -> {target}", file=sys.stderr)
+    return 0
+
+
+def _run_hull_unfold(args) -> int:
+    """hull-unfold: flatten one shell panel of a registered hull and
+    optionally write the 1:1 DXF parts drawing.  The developability
+    gate runs INSIDE unfold_panel: a doubly-curved panel refuses with
+    its measured drift - that refusal IS the answer, not a failure."""
+    from .plate_unfold import table_panel_grid, unfold_panel
+
+    ws = Workspace.load(args.workspace)
+    snap = ws.hull(args.hull_id)
+    table = ws.table(args.hull_id)
+    x_lo, x_hi = _parse_span(args.x, "x")
+    z_lo, z_hi = _parse_span(args.z, "z")
+    points, meta = table_panel_grid(table, (x_lo, x_hi), (z_lo, z_hi))
+    report = unfold_panel(points, ruling=args.ruling)
+    doc = {
+        "ok": True,
+        "hull_id": args.hull_id,
+        "hull": {"lpp_m": snap.lpp_m, "beam_m": snap.beam_m,
+                 "draft_m": snap.draft_m},
+        "ruling": args.ruling,
+        "panel": meta,
+        "area_3d_m2": float(report.area_3d_m2),
+        "area_flat_m2": float(report.area_2d_m2),
+        "area_rel_diff": float(report.area_rel_diff),
+        "max_diag_residual_m": float(report.max_diag_residual_m),
+        "grid_shape": list(points.shape[:2]),
+        "mode": "engineering",
+    }
+    if args.dxf:
+        title = (f"{args.hull_id} plate x {x_lo:g}-{x_hi:g} m, "
+                 f"z {z_lo:g}-{z_hi:g} m")
+        dxf_path = save_plate_dxf(report, args.dxf, title=title, meta=meta)
+        doc["dxf"] = dxf_path
+        print(f"plate DXF -> {dxf_path}", file=sys.stderr)
+    print(json.dumps(doc, ensure_ascii=False, indent=2))
     return 0
 
 
@@ -1964,11 +2086,69 @@ def main(argv: list[str] | None = None) -> int:
         "--mesh", default=None, metavar="JSON_PATH",
         help="also export the assembled full-hull mesh as JSON")
     hull_model.add_argument(
+        "--register", default=None, metavar="MODEL_ID",
+        help="also register the model under this handle in the model "
+             "registry beside the workspace ledger, so the local GUI "
+             "can render it (A轮)")
+    hull_model.add_argument(
+        "--workspace", default=".openhull_workspace.json",
+        help="ledger file the model registry sits beside (default "
+             "./.openhull_workspace.json)")
+    hull_model.add_argument(
         "--nu", type=int, default=24,
         help="mesh cells along each patch's first parameter (default 24)")
     hull_model.add_argument(
         "--nv", type=int, default=24,
         help="mesh cells along each patch's second parameter (default 24)")
+
+    hull_ffd = sub.add_parser(
+        "hull-ffd",
+        help="deform a registered hull with a real FFD breadth bulge "
+             "and register the result under a NEW handle (A轮)",
+    )
+    hull_ffd.add_argument("hull_id", help="handle from hull-register")
+    hull_ffd.add_argument(
+        "--bulge", nargs=3, type=float, metavar=("X_FRAC", "AMP",
+                                                 "LEN_FRAC"),
+        required=True,
+        help="window centre as a share of Lpp, bump size as a share of "
+             "the widest half-breadth (negative = pinch), window length "
+             "as a share of Lpp (e.g. --bulge 0.85 0.06 0.15)")
+    hull_ffd.add_argument(
+        "--as-hull-id", required=True,
+        help="the NEW handle the deformed hull registers under "
+             "(the source snapshot stays immutable)")
+    hull_ffd.add_argument(
+        "--label", default="",
+        help="human-readable label (defaults to the handle)")
+    hull_ffd.add_argument(
+        "--workspace", default=".openhull_workspace.json")
+
+    hull_unfold = sub.add_parser(
+        "hull-unfold",
+        help="flatten one shell panel of a registered hull "
+             "(developability-gated) and optionally write the 1:1 "
+             "plate DXF (A轮)",
+    )
+    hull_unfold.add_argument("hull_id", help="handle from hull-register")
+    hull_unfold.add_argument(
+        "--x", required=True, metavar="LO:HI",
+        help="longitudinal window in metres from AP (snapped to the "
+             "tabulated stations inside)")
+    hull_unfold.add_argument(
+        "--z", required=True, metavar="LO:HI",
+        help="vertical window in metres above keel (snapped to the "
+             "tabulated waterlines inside)")
+    hull_unfold.add_argument(
+        "--ruling", choices=("u", "v"), default="u",
+        help="axis the rulings run on: u = along the ship (default), "
+             "v = girth direction")
+    hull_unfold.add_argument(
+        "--dxf", default=None, metavar="DXF_PATH",
+        help="also write the 1:1 plate DXF (outline + ruling grid + "
+             "area annotation)")
+    hull_unfold.add_argument(
+        "--workspace", default=".openhull_workspace.json")
 
     gui = sub.add_parser(
         "gui",
@@ -2041,6 +2221,10 @@ def main(argv: list[str] | None = None) -> int:
             return _run_hull_template(args)
         elif args.command == "hull-model":
             return _run_hull_model(args)
+        elif args.command == "hull-ffd":
+            return _run_hull_ffd(args)
+        elif args.command == "hull-unfold":
+            return _run_hull_unfold(args)
         elif args.command == "gui":
             return _run_gui(args)
     except SpecValidationError as error:

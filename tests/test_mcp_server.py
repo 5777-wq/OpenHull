@@ -39,6 +39,8 @@ MCP_TOOLS = {
     "openhull_hull_attitude", "openhull_hull_iges",
     # Stage 2 wiring round
     "openhull_hull_template", "openhull_hull_model",
+    # Stage 2 A-round capability wiring (FFD bulge / plate unfold)
+    "openhull_hull_ffd", "openhull_hull_unfold",
 }
 
 

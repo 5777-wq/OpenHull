@@ -43,6 +43,7 @@ from .spec import SpecValidationError
 __all__ = [
     "UnfoldReport",
     "panel_curvature",
+    "table_panel_grid",
     "unfold_panel",
 ]
 
@@ -302,3 +303,63 @@ def unfold_panel(points: np.ndarray, *, ruling: str = "u"
                         area_2d_m2=area_2d,
                         area_rel_diff=abs(area_2d - area_3d) / area_3d,
                         max_diag_residual_m=max_res)
+
+
+def table_panel_grid(table, x_range: tuple[float, float],
+                     z_range: tuple[float, float]
+                     ) -> tuple[np.ndarray, dict]:
+    """One shell panel as a node grid, cut from a registered offsets
+    table (A轮 wiring, 2026-11-29).
+
+    The panel is the rectangular sub-block of the tabulated moulded
+    shell between ``x_range`` (station positions, m from AP) and
+    ``z_range`` (waterline heights, m above keel) on the STARBOARD
+    side — the plate a shipyard actually rolls; the port plate is its
+    mirror and is stated, not drawn.  Range bounds SNAP to the nearest
+    tabulated stations/waterlines inside them and the snapped values
+    travel in the returned meta (declared sourcing, never silent).
+
+    Returns ``(points, meta)``: ``points`` is the (N, M, 3) grid the
+    unfolding machinery consumes — ``points[i, j] = (x_i, y_ij, z_j)`` —
+    and ``meta`` carries requested vs used bounds, the station and
+    waterline lists, and the starboard-side declaration.
+    """
+    xs = np.asarray(table.stations, dtype=float)
+    zs = np.asarray(table.waterlines, dtype=float)
+    ys = np.asarray(table.half_breadths, dtype=float)
+    tol = 1e-9
+    x_lo, x_hi = sorted((float(x_range[0]), float(x_range[1])))
+    z_lo, z_hi = sorted((float(z_range[0]), float(z_range[1])))
+    if not (x_hi - x_lo > tol and z_hi - z_lo > tol):
+        raise SpecValidationError(
+            "panel range", (x_range, z_range),
+            "a non-degenerate x and z span (lo < hi)",
+            "a plate needs an area: both the longitudinal and the "
+            "vertical span must be positive.")
+    cols = np.where((xs >= x_lo - tol) & (xs <= x_hi + tol))[0]
+    rows = np.where((zs >= z_lo - tol) & (zs <= z_hi + tol))[0]
+    if cols.size < 2 or rows.size < 2:
+        raise SpecValidationError(
+            "panel grid", (int(cols.size), int(rows.size)),
+            "at least 2 tabulated stations AND 2 waterlines inside the "
+            "range",
+            "the requested window covers less than one table cell of "
+            f"the hull (station pitch {float(xs[1] - xs[0]):.3g} m, "
+            f"waterline pitch {float(zs[1] - zs[0]):.3g} m); widen the "
+            "x/z span or the panel has no surface to unfold.")
+    pts = np.stack([np.repeat(xs[cols], rows.size),
+                    ys[np.ix_(cols, rows)].ravel(),
+                    np.tile(zs[rows], cols.size)], axis=1)
+    pts = pts.reshape(cols.size, rows.size, 3)
+    meta = {
+        "x_requested_m": [x_lo, x_hi],
+        "z_requested_m": [z_lo, z_hi],
+        "x_used_m": [float(xs[cols[0]]), float(xs[cols[-1]])],
+        "z_used_m": [float(zs[rows[0]]), float(zs[rows[-1]])],
+        "stations_used_m": [float(v) for v in xs[cols]],
+        "waterlines_used_m": [float(v) for v in zs[rows]],
+        "grid_shape": [int(cols.size), int(rows.size)],
+        "side": ("starboard half shell (moulded); the port plate is "
+                 "this panel mirrored about the centreline"),
+    }
+    return pts, meta

@@ -659,3 +659,75 @@ def save_lines_plan_dxf(
 
     doc.saveas(path)
     return path
+
+
+def save_plate_dxf(report, path: str, *, title: str = "",
+                   meta: dict | None = None) -> str:
+    """Write an unfolded shell panel as a 1:1 DXF parts drawing (A轮,
+    2026-11-29).
+
+    The flattened grid (:func:`openhull.plate_unfold.unfold_panel`'s
+    report) lands at true scale in metres with its lower-left corner at
+    the origin: the plate OUTLINE on ``PLATE_OUTLINE``, the interior
+    ruling/butt grid on ``PLATE_GRID`` and an ASCII title strip (3-D vs
+    flattened area, diagonal-closure residual, the snapped window) on
+    ``PLATE_TEXT``.  Text stays ASCII for the same no-mojibake reason
+    as the lines plan (task 2.7 acceptance).
+    """
+    import ezdxf
+    from ezdxf.enums import TextEntityAlignment
+
+    flat = np.asarray(report.unfolded, dtype=float)   # (N, M, 2)
+    flat = flat - flat.reshape(-1, 2).min(axis=0)     # nest at the origin
+    n_rows, n_cols = flat.shape[:2]
+
+    doc = ezdxf.new("R2018", setup=True)
+    msp = doc.modelspace()
+    for name, aci in (("PLATE_OUTLINE", 7), ("PLATE_GRID", 8),
+                      ("PLATE_TEXT", 3)):
+        doc.layers.add(name, color=aci)
+
+    def poly(points, layer):
+        pts = [(float(px), float(py)) for px, py in points]
+        if len(pts) >= 2:
+            msp.add_lwpolyline(pts, dxfattribs={"layer": layer})
+
+    # perimeter walk: bottom row L->R, right column up, top row R->L,
+    # left column down
+    outline = [flat[0, j] for j in range(n_cols)]
+    outline += [flat[i, n_cols - 1] for i in range(1, n_rows)]
+    outline += [flat[n_rows - 1, j] for j in range(n_cols - 2, -1, -1)]
+    outline += [flat[i, 0] for i in range(n_rows - 2, 0, -1)]
+    poly(outline, "PLATE_OUTLINE")
+
+    # interior grid: rulings (constant i, along j) and butts (constant
+    # j, along i) - the shop folds/rolls along these
+    for i in range(1, n_rows - 1):
+        poly([flat[i, j] for j in range(n_cols)], "PLATE_GRID")
+    for j in range(1, n_cols - 1):
+        poly([flat[i, j] for i in range(n_rows)], "PLATE_GRID")
+
+    text_lines = [
+        title.encode("ascii", "replace").decode("ascii") or "shell panel",
+        f"OPENHULL plate unfold 1:1 (metres) - rows {n_rows} x cols {n_cols}",
+        f"area 3D {report.area_3d_m2:.3f} m2 | flat {report.area_2d_m2:.3f} "
+        f"m2 | diff {report.area_rel_diff * 100:.4f} %",
+        f"max diagonal residual {report.max_diag_residual_m:.2e} m",
+    ]
+    if meta:
+        text_lines.append(
+            "window x {:.2f}..{:.2f} m, z {:.2f}..{:.2f} m (snapped)".format(
+                meta["x_used_m"][0], meta["x_used_m"][1],
+                meta["z_used_m"][0], meta["z_used_m"][1]))
+    x0 = float(flat.reshape(-1, 2)[:, 0].min())
+    y0 = float(flat.reshape(-1, 2)[:, 1].min())
+    for k, line in enumerate(text_lines):
+        msp.add_text(
+            line, dxfattribs={"layer": "PLATE_TEXT", "height": 0.35},
+        ).set_placement((x0, y0 - 1.2 - 0.6 * k),
+                        align=TextEntityAlignment.TOP_LEFT)
+
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    doc.saveas(str(target))
+    return str(target)

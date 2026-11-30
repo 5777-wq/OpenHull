@@ -1169,6 +1169,36 @@ Stage 1 ledger + SSE by construction.
 | grid --draft vs deepest waterline | grids tabulating above the design draft (deck-region waterlines) register with an EXPLICIT draft: `Workspace.register_hull(draft=...)` validated 0 < draft <= top; the CLI accepts --draft inside the range (snapshot displacement evaluated there) and refuses outside | `test_register_grid_explicit_draft_within_tabulated_range` (draft 10 on a top-12.5 grid -> snapshot 10.0 exact; draft 13 refuses) |
 | MCP sentinel swallow | `tool_hull_template` cb/lcb_pct -> None-sentinels (a given 0.0 IS a request: lcb_pct=0.0 now REACHES the CLI — proven by the honest Lackenby out-of-band refusal the s60 2.5->0 move earns); `tool_hull_register` scales only passed when given (grid CSV registers without scales) | `test_mcp_hull_template_lcb_zero_is_a_value` (refusal-through + in-band 1.5 achieved), `test_mcp_hull_register_grid_csv_without_scales` |
 | Regression | full suite green, ruff clean | `pytest`; `uvx ruff check src tests` |
+
+
+### A轮 — Stage 2 capability wiring (2026-11-29/30, Route A)
+
+The wiring round's declared deferral ("FFD/展开 CLI 挂下轮") closed:
+FFD deformation, plate unfolding and the multi-patch IGES direct view
+are reachable from all three surfaces.  Still no AGENTS.md section 5
+entry - pure computational geometry and infrastructure on the already
+whitelisted lattice/divergence machinery.
+
+| Item | Disposition | Check |
+|---|---|---|
+| A1 `hull_ffd.bulge_table` | a REAL trivariate-lattice breadth bulge on the table grid (x/z untouched -> the deformed table is a first-class ledger citizen).  Declared semantics: ABSOLUTE bump, amplitude as a share of the WIDEST half-breadth with a raised-cosine longitudinal window - an FFD lattice is an ADDITIVE displacement field, so a per-station PROPORTIONAL scaling (y -> y*(1+a*w)) is not exactly representable by any fixed control lattice; the absolute declaration keeps the implementation honest.  Moulded beam recomputed as 2*max(y) (declared before/after); requested vs REALIZED amplitude both declared | `test_a1_zero_amplitude_is_the_exact_identity` (bit-exact), `test_a2_window_centre_grows_by_the_declared_bump` (centre +a*B/2 exact, realized 0.24996 vs 0.25), `test_a3_bulge_parameters_refuse`, `test_a4_bulge_chain_through_the_ledger` (CLI x2, monotone volumes) |
+| A2 plate unfolding | `table_panel_grid` cuts a starboard sub-block from the tabulated shell (snapped window DECLARED); the developability gate runs INSIDE `unfold_panel` - a doubly-curved panel refuses WITH its measured drift, which is the engineering answer; `save_plate_dxf` nests the plate 1:1 metres (outline + ruling grid + ASCII annotations) | `test_a5_panel_window_snaps_and_declares`, `test_a6_degenerate_panel_window_refuses`, `test_a7_flat_panel_unfolds_exact_and_the_dxf_carries_the_grid` (50x6 m exact, residual float noise, DXF layers pinned), `test_a8_doubly_curved_panel_refuses_with_measured_drift`, `test_a11_cli_hull_unfold_contract` (exit 2 verbatim refusal) |
+| A3 model registry | `model_registry.py`: id -> file beside the ledger (schema-tagged, duplicate/missing-file refusals, missing file reads EMPTY for the GUI-starts-first case).  The workbench renders REGISTERED models only - a query-param file path would hand the loopback server's reader to any local page, so that door stays shut.  CLI `hull-model --register MODEL_ID` | `test_a9_registry_roundtrip_duplicate_and_missing_refusals`, `test_a10_cli_hull_model_register_and_duplicate_refusal` |
+| A4 CLI | `hull-ffd` (--bulge X AMP LEN --as-hull-id NEW; before/after snapshots + volume delta at the same draft) and `hull-unfold` (--x LO:HI --z LO:HI [--ruling u] [--dxf]) | `test_a4`, `test_a11` |
+| A5 workbench | `/api/models` (identity list), `/api/model/<id>` (assembled mesh + tri_patch + patch_spans/grid_shapes, as-modelled units DECLARED; server-side cache keyed on the file fingerprint), `/api/hull/<id>/unfold` (flat grid + numbers; refusals surface verbatim).  Page: multi-patch dropdown (per-patch hues + seam loops client-side from grid_shapes), plate-unfold card with the 2D preview | `test_a12_gui_models_list_and_mesh` (tri_patch length == triangles, unknown id 404), `test_a13_gui_unfold_endpoint_success_and_refusal` |
+| A6 MCP | `openhull_hull_ffd` + `openhull_hull_unfold` (subprocess discipline); `openhull_hull_model` gains register/workspace; instructions + docs/mcp.md 11 -> 13.  BONUS FIX (found while wiring): `tool_hull_lines` / `tool_hull_iges` wrote their artifacts into the call's EPHEMERAL temp dir - deleted before `_payload` checked is_file(), so deliveries silently vanished; artifacts now land in persistent `<cwd>/openhull_out/<stage>` (the tool_run pattern) | `test_a14_mcp_ffd_and_unfold_deliver` (plate.dxf live on disk), `test_a15_mcp_lines_artifact_survives_the_call` |
+| Fit-gate discovery (declared) | the knuckled BOX shell refuses the fitted-surface 4e-6 m gate - the skin chain (hull-lines/hull-iges/GUI mesh) needs a FAIR hull; the test fixtures carry Series 60 for those paths.  Also the first curved fixture was refused by the physical Cp<=1 guard and rebuilt fullest-at-midship | fixture comments in `tests/test_stage2_wiring.py`; the refusals are the guards working |
+| Regression | full suite green, ruff clean | `pytest`; `uvx ruff check src tests` |
+
+
+#### A轮 review corrections (same day, cross-agent re-review)
+
+| Finding | Fix | Check |
+|---|---|---|
+| 🟡 FFD stretched a zero-breadth keel into a phantom flat (measured 0.43 m of invented centreline flat on the 116.6 m ship at +8 %) and any pinch refused the moment a y = 0 point went negative (-5 % on the same ship refused with y = -0.41) | `bulge_table` semantics CORRECTED to proportional growth: the lattice's v (breadth) axis is a TWO-LAYER grid with the CENTRELINE LAYER PINNED at zero and the outer layer carrying `amp * y_max * window` - the linear v-interpolation then scales every breadth by its own share (y' = y*(1+amp*window), exact partition of unity), so the keel and the stem/stern posts can never leave y = 0 and any in-band amp (> -1) keeps y' >= 0 by construction | hands-on: +8 % on ship116 keel row 0.431 -> **0.000**, -5 % pinch now succeeds (min y 0.0); `test_a2` (keel-row-pinned assert added, centre 1.25x exact), `test_a16_proportional_pinch_on_a_risen_bottom_table` (risen-bottom pinch green, window-outside stations untouched) |
+| 🟡 GUI auto-ran the unfold card on every hull switch with a midship window -> the page opened straight into a "DOUBLY CURVED" red refusal nobody asked for; a refused attempt left the PREVIOUS panel's drawing, numbers and badge on screen next to the red error | the card PREFILLS from the ship's principals but no longer auto-runs; every refusal (and every hull switch) CLEARS the stale preview via `clearUnfoldCard()`; a ruling u/v selector joined the card (parity with the CLI) | hands-on browser: open page -> error box hidden + card empty; 86.4 m2 success -> refused window -> card cleared (rows 0, badge dash) WITH the error shown |
+| 🟡 model registry changes did not live-sync (watcher covered only the ledger); hull-scoped panels stayed live during model view (sliders re-added a metre-scale waterplane on the mm-scale JBC; "export 3D snapshot" exported the PREVIOUS hull) | `_ledger_fingerprint` covers `<workspace>.models.json` beside the ledger -> SSE -> dropdown refresh; model view HIDES the hydrostatics/trim sections, the unfold card and the snapshot button (`setHullPanelsVisible`), with `state.modelId` guards in scheduleDraft/scheduleTrim/refreshUnfold/exportSnapshot | hands-on browser: `hull-model --register late_model` while the page was open -> the dropdown gained the entry in ~2.5 s WITHOUT reload; model view hides all four hull controls and returning to the hull restores them |
+| ⚪ small closures | `mcp_server.__all__` gained the previously missing `tool_hull_template`; `tool_hull_model(register=...)` without a workspace now carries the ephemeral-ledger note (like every other handle tool); `README.en.md` count synced to the new total | `test_mcp_server` (14 passed incl. the protocol-level tool list) |
 | Regression | full suite green, ruff clean | `pytest`; `uvx ruff check src tests` |
 
 ## v1.9.0 — selectable resistance method
@@ -1188,7 +1218,7 @@ Stage 1 ledger + SSE by construction.
 ## Reproducing
 
 ```bash
-uv run pytest                        # 680 tests (the JBC archive tests run when OPENHULL_JBC_IGES_ARCHIVE is set; optional-extra tests skip when the extra is absent)
+uv run pytest                        # 697 tests (the JBC archive tests run when OPENHULL_JBC_IGES_ARCHIVE is set; optional-extra tests skip when the extra is absent)
 uv run openhull run examples/taskbook_bulk_carrier.yaml --csv > table.csv
 ```
 

@@ -30,6 +30,16 @@
       </div>
       <div id="vesselDims" class="dims-strip" aria-live="polite"></div>
     </div>
+    <div class="vessel-picker" id="modelPicker" hidden>
+      <div class="select-wrap model-wrap">
+        <select id="modelSelect" aria-label="选择多片模型直视">
+          <option value="">多片模型（直视）</option>
+        </select>
+        <svg class="select-chevron" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 6l4 4 4-4"/>
+        </svg>
+      </div>
+    </div>
   </div>
   <div class="top-actions">
     <label class="mode-toggle" for="modeTeaching" title="切换工程简报或教学原理注释">
@@ -101,7 +111,7 @@
   </div>
 
   <aside id="panel" aria-label="静水力与浮态计算面板">
-    <section class="panel-section">
+    <section class="panel-section" id="hydroSection">
       <div class="section-head">
         <h2>静水力面板</h2>
         <span id="draftLabel" class="val-pill">—</span>
@@ -112,7 +122,7 @@
       <table id="hydroTable" class="data-table"></table>
     </section>
 
-    <section class="panel-section">
+    <section class="panel-section" id="trimSection">
       <div class="section-head">
         <h2>带纵倾浮态</h2>
         <span id="trimLabel" class="val-pill">0.0°</span>
@@ -121,6 +131,31 @@
       <input type="range" id="trimSlider" min="-30" max="30" value="0">
       <div class="range-scale"><span>-3.0° 艉倾</span><span>0° 正浮</span><span>+3.0° 艏倾</span></div>
       <table id="trimTable" class="data-table"></table>
+    </section>
+
+    <section class="panel-section" id="unfoldCard">
+      <div class="section-head">
+        <h2>板材展开预览</h2>
+        <span id="unfoldArea" class="val-pill">—</span>
+      </div>
+      <div class="unfold-inputs">
+        <label class="unfold-field">纵向 x（米）
+          <input type="text" id="unfoldX" class="unfold-input" placeholder="40:60" spellcheck="false">
+        </label>
+        <label class="unfold-field">高度 z（米）
+          <input type="text" id="unfoldZ" class="unfold-input" placeholder="0:4" spellcheck="false">
+        </label>
+        <label class="unfold-field">母线方向
+          <select id="unfoldRuling" class="unfold-input">
+            <option value="u" selected>沿船纵向</option>
+            <option value="v">沿横向</option>
+          </select>
+        </label>
+        <button type="button" id="unfoldBtn" class="unfold-btn">展开</button>
+      </div>
+      <p class="unfold-note">取表内一块右舷板格做可展性判定并平铺（双曲率板会带实测漂移角拒绝）。出 1:1 板材 DXF 请用命令行 hull-unfold --dxf。</p>
+      <div class="unfold-stage"><canvas id="unfoldCanvas"></canvas></div>
+      <table id="unfoldTable" class="data-table"></table>
     </section>
 
     <div id="errorBox" role="alert" hidden></div>
