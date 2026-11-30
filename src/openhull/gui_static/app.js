@@ -899,17 +899,13 @@ async function showModel(modelId) {
   Object.assign(orbitCur, orbitTarget);
   $("viewportTitle").textContent =
     `多片模型直视 · ${modelId}（${doc.patch_count} 片 · 模型自身单位）`;
-  $("hudAttitude").textContent = doc.note;
-}
-
-function clearModelView() {
-  if (state.modelGroup) {
-    disposeObject(state.modelGroup);
-    state.modelGroup = null;
-  }
-  state.modelId = "";
-  $("modelSelect").value = "";
-  $("hudAttitude").textContent = "";
+  // the bottom-right pill shares the strip with the interaction hint:
+  // keep it SHORT (the full units declaration rides in the modelNote
+  // card - the review round caught the long English note spanning the
+  // whole bottom edge and covering the hint)
+  $("hudAttitude").textContent = "模型自身单位直视 · 原始模型不入台账";
+  const unitNote = document.getElementById("modelUnitNote");
+  if (unitNote) unitNote.textContent = doc.note;
 }
 
 function clearUnfoldCard() {
@@ -1770,6 +1766,7 @@ async function refreshHullList(keep) {
   if (current && doc.hull_ids.includes(current)) select.value = current;
   state.hullId = select.value || "";
   await refreshModelList();
+  if (state.modelId) return;   // model view: refresh lists only, keep the stage
   if (state.hullId) {
     await refreshHull();
   } else {
@@ -1779,6 +1776,13 @@ async function refreshHullList(keep) {
     $("hydroTable").innerHTML = "";
     $("trimTable").innerHTML = "";
     $("hudAttitude").textContent = "";
+    $("viewportTitle").textContent = "三维船体视口";
+    setHullPanelsVisible(true);   // exiting model view on an EMPTY ledger
+    clearUnfoldCard();
+    disposeObject(state.hullGroup);
+    disposeObject(state.hullWire);
+    state.hullGroup = null;
+    state.hullWire = null;
     const canvas = $("linesCanvas");
     canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height);
   }
@@ -1998,9 +2002,14 @@ async function init() {
     clearError();
     if (id) {
       await showModel(id);
-    } else if (state.hullId) {
+    } else {
+      // exit model view: restore the hull stage, or the empty state
+      // when the ledger carries no ship at all
+      disposeObject(state.modelGroup);
+      state.modelGroup = null;
       state.modelId = "";
-      await refreshHull();      // rebuild the hull stage on the way back
+      $("hudAttitude").textContent = "";
+      await refreshHullList(false);
     }
   });
   $("unfoldBtn").addEventListener("click", refreshUnfold);
