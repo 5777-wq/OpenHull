@@ -877,6 +877,127 @@ core dependency — plan task "lines-plan quick win", owner-approved
   keeps its own pinned anchors untouched (no numeric drift by
   construction).
 
+**Longitudinal strength: still-water and wave bending (Stage 3.6, approved 2026-12-01)**
+- Sources (both in the owner's private knowledge base, page-verified
+  2026-12-01 — see the evidence-level note below):
+  - 王庆丰/张婧/丁仕风《船舶结构设计方法》2019 上海交大社 §2.3.2–2.3.3
+    (book pp. 013–016) — the MODERN RULE ROUTE (CCS/IACS).
+  - 张健/张婧《船体结构强度》2024 国防工业出版社 §3.1–3.3, §4.4.3
+    (book pp. 016–033, 071–072) — the CLASSICAL STATIC-WAVE route and
+    the textbook allowable-stress basis.
+- TWO INDEPENDENT WAVE-LOAD ROUTES, declared non-interchangeable.
+  MEASURED 2026-12-01 on the same ship (L = 148 m, B = 25 m,
+  Cb = 0.6297): IACS rule formula gives Mw(+) 581 569 / Mw(−) 710 957
+  kN·m, while the book's trochoidal static-wave worked example gives
+  Mw,max 358 367 kN·m — a factor 1.6 apart. The rule route is a
+  class-society statistical design envelope (dynamic amplification,
+  Cb ≥ 0.60 floor, piecewise M/F distribution); the static-wave route
+  is the teaching-grade hydrostatic equivalent (λ = Lpp, h = 6 m,
+  linear correction). NEITHER validates the other; each is anchored
+  inside its own route and every report must declare which route it
+  used.
+- ROUTE 1 — IACS/CCS rule wave bending (the 3.6 verification path):
+  - Vertical wave bending moment at a section (book p. 013, Eqs.
+    2.6/2.7):  Mw(−) = −K1·M·C·L²·B·(Cb + 0.7)·1e−3 kN·m (sagging),
+    Mw(+) = +K2·M·C·L²·B·Cb·1e−3 kN·m (hogging), K1 = 110, K2 = 190,
+    Cb taken not less than 0.60.
+  - Wave coefficient C (book p. 013, Table 2.4), four segments:
+    L < 90 → 0.0412L + 4;  90 ≤ L ≤ 300 → 10.75 − ((300 − L)/100)^1.5;
+    300 < L < 350 → 10.75;  350 ≤ L ≤ 500 → 10.75 − ((L − 350)/150)^1.5.
+    (The L < 90 segment is the textbook's CCS extension; IACS UR S11
+    proper is L ≥ 90.)
+  - Wave bending-moment distribution factor M (book p. 013, Fig. 2.1),
+    abscissa f = x/L from AP 0.0 to FP 1.0: piecewise linear through
+    (0.0, 0) → (0.4, 1.0) → (0.65, 1.0) → (1.0, 0).
+  - Vertical wave shear (book p. 013, Eqs. 2.8/2.9): Fw(+) =
+    +30·F1·C·L·B·(Cb+0.7)·1e−2 kN, Fw(−) =
+    −30·F2·C·L·B·(Cb+0.7)·1e−2 kN.
+  - Shear distribution factors F1/F2 (book p. 014, Fig. 2.2a/b):
+    F1 through (0,0), (0.2,Y1), (0.3,Y1), (0.4,0.7), (0.6,0.7),
+    (0.7,1.0), (0.85,1.0), (1.0,0) with Y1 = 0.92·190·Cb/(110·(Cb+0.7));
+    F2 through (0,0), (0.2,0.92), (0.3,0.92), (0.4,0.7), (0.6,0.7),
+    (0.7,Y2), (0.85,Y2), (1.0,0) with Y2 = 190·Cb/(110·(Cb+0.7)).
+  - Material conversion factor K (book pp. 011–012, Table 2.3):
+    235 → 1.0; 315 → 0.78; 355 → 0.72; 390 → 0.68; 460 → 0.62
+    (the 460 row applies only to containership upper deck / hatch
+    coaming / top plating, t 50–100 mm).
+  - Minimum midship section modulus and inertia (book p. 015, Eqs.
+    2.10/2.11):  W0 = C·L²·B·(Cb + 0.7)·K cm³;  I = 3·W0·L/K cm⁴.
+  - Allowable hull-girder bending stress (book p. 015–016, Eqs.
+    2.12–2.18): [σ] = 175/K N/mm² in midship 0.4L, 125/K N/mm² in the
+    end 0.1L, LINEAR interpolation elsewhere; reduction factors
+    Fd ≥ σd/[σ], Fb ≥ σb/[σ] (≥ 0.7 plating, ≥ 0.8 stiffeners), and
+    Fd = Fb = 1 for L < 65 m. DECLARED for v1: Fd = Fb = 1.0 (a
+    preliminary-design check makes no local-scantling reduction), and
+    the allowable combined moment Mbar = min(Fd·Wd·[σ], Fb·Wb·[σ]).
+- ROUTE 2 — classical trochoidal static-wave method (the verification
+  anchor, not the design path):
+  - Load / shear / moment chain (book pp. 016–018, Eqs. 3-6–3-16):
+    q(x) = w(x) − b(x); N(x) = ∫q dx; M(x) = ∫N dx (pure integration,
+    the same trapezoid/Simpson machinery already whitelisted).
+  - Trochoidal wave (book pp. 028–030, Eqs. 3-35/3-36): R = λ/(2π),
+    r = h/2; x = R·θ + r·sinθ, y = −r·cosθ. Wave increment
+    (book p. 030, Eqs. 3-37/3-38): Nw(x) = −∫Δb dx,
+    Mw(x) = ∫Nw dx, Δb(x) = ρg·ΔF(x) = ρg·(Fw(x) − Fs(x)).
+  - Equilibrium of the floating ship on the wave (book p. 039, Eq.
+    3-47, the Muckle two-parameter solution): the wave-axis shift ξ0
+    and the trim b come from the two-equation area/moment closure.
+  - Non-closure correction (book p. 026, Eqs. 3-32–3-34): the
+    residual |N(L)/Nmax| ≤ 0.05 and |M(L)/Mmax| ≤ 0.05 are removed by
+    linear (per-station) correction.
+  - VERIFICATION ANCHOR (the declared test case, book §3.5): the
+    own-book containership L = 148 m, B = 25 m, W = 121 006.4 kN,
+    xb = 0.15, xg = −4.464, ballast-arrival, wave crest amidships.
+    INDEPENDENTLY RECOMPUTED 2026-12-01 from the printed tables:
+    moment column ρg(ΔL/2)²·col → printed values differ by 0.0 on
+    every checked station (stations 5/10/15), shear column
+    ρg(ΔL/2)·col → 0.0; the final corrected Mw,max = 358 366.8 kN·m
+    follows from the printed Mw row minus the printed correction row.
+    DECLARED PRINT SLIPS in that example (do NOT treat as exact
+    equalities): the printed wave-axis solution ξ0 = −0.857 / b =
+    −0.847 vs the exact −0.8587 / −0.8475 (a ~2 mm rounding); the
+    printed right-hand constant 15 294.0 vs 15 296.90 computed. The
+    anchor therefore runs at mm-level tolerance, not machine-exact.
+- Lightweight (hull-structure) weight longitudinal distribution
+  (book pp. 018–022, §3.2.1), the S2 input for the still-water chain:
+  - Trapezoid method (book p. 020, Eqs. 3-21–3-23): three equal thirds
+    of L (parallel midbody uniform, two trapezoidal ends). Shape
+    constraint between the end parameters a, c and the midbody b:
+    4b + a + c = 6 and a − c = (108/7)·(xg/L), xg measured from
+    midship, positive aft. With the textbook's statistical midbody
+    values: thin-form b = 1.195 → a = 0.61 + (54/7)(xg/L),
+    c = 0.61 − (54/7)(xg/L); full-form b = 1.174 → a = 0.652 +
+    (54/7)(xg/L), c = 0.652 − (54/7)(xg/L).
+  - DECLARED PRINT DEFECT (book p. 020, verified by algebraic
+    conservation): the printed text gives "b = 1.95" and "b = 1.74",
+    and prints the SECOND line of Eqs. 3-22/3-23 with a leading "b"
+    instead of "c". Substituting the printed values gives
+    4b+a+c = 9.02 / 8.26, and the end densities go NEGATIVE — not
+    physical. The conserved (and implemented) values are b = 1.195 /
+    1.174 and c = 0.61 ∓ (54/7)(xg/L) / 0.652 ∓ (54/7)(xg/L):
+    4·1.195 + 0.61 + 0.61 = 6.000, 4·1.174 + 0.652 + 0.652 = 6.000.
+    This is a BOOK PRINTING DEFECT, declared here per §5's precedent;
+    the code uses the algebraically conserved values and echoes this
+    note.
+  - Girth method (book p. 021, Eq. 3-24): w(x) = Wh·l(x)/A, where Wh
+    is the main hull-structure weight (kN), l(x) the girth including
+    deck at station x (m), A = the whole main-hull surface area (m²).
+- Applicability: the rule route is for L ≥ 65 m (CCS framing;
+  L < 65 m still computes but Fd = Fb = 1 and the verdict is
+  advisory). The static-wave route is a teaching-grade equivalent —
+  use it as the verification anchor and for trend studies, never as
+  the design envelope. The trapezoid/girth distributions are
+  PRELIMINARY (declared idealisations, the textbook's own framing).
+- Evidence-level note for the owner: the formulas, table values and
+  curve breakpoints above follow the archived MinerU OCR of BOTH
+  books (cross-read 2026-12-01). The p.22 trapezoid defect is
+  established ALGEBRAICALLY (4b+a+c = 6 admits only 1.195/1.174).
+  The graphic curve breakpoints (Figs. 2.1/2.2) and the remaining
+  scanned-page typography were NOT re-verified pixel-by-pixel on the
+  scans this round (no local OCR engine; the two image-reading
+  sub-agents stalled). If a future page-render check disputes any
+  breakpoint, this section is amended first, the code second.
+
 **Adding a formula:** propose the source, owner approves, this section is
 amended first, implementation second. A formula without a whitelisted
 source must not be merged.

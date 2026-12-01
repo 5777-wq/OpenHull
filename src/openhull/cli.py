@@ -2068,6 +2068,53 @@ def _run_hull_damage(args) -> int:
     return 0
 
 
+def _run_hull_strength(args) -> int:
+    """hull-strength: the still-water girder (trapezoid weight minus
+    the hull's buoyancy) plus the rule wave bending, checked against
+    the allowable hull-girder stress (Stage 3.6)."""
+    from .strength import (
+        girder_strength_report,
+        rule_wave_bending,
+        still_water_girder,
+    )
+
+    ws = Workspace.load(args.workspace)
+    snap = ws.hull(args.hull_id)
+    table = ws.table(args.hull_id)
+    lpp = float(table.stations[-1])
+    beam = float(table.beam)
+    # the girder needs a draft; the even-keel draft is either declared
+    # or read from the ledger snapshot
+    draft = args.draft if args.draft is not None else snap.draft_m
+    cb = args.cb
+    still = still_water_girder(
+        table, total_weight_kn=args.weight_kn,
+        draft_aft_m=draft, draft_fore_m=draft,
+        xg_from_midship_m=args.xg, density=args.density,
+        thin_form=not args.full_form)
+    wave = rule_wave_bending(lpp, beam, cb, position_f=0.5)
+    strength = girder_strength_report(
+        table, still_water=still, rule_wave=wave,
+        section_modulus_deck_m3=args.modulus_deck,
+        section_modulus_keel_m3=args.modulus_keel,
+        material_k=args.material_k, lpp_m=lpp)
+    doc = {
+        "ok": True,
+        "hull_id": args.hull_id,
+        "hull": {"lpp_m": lpp, "beam_m": beam, "draft_m": draft},
+        "still_water": still.to_dict(),
+        "rule_wave": wave.to_dict(),
+        "strength": strength,
+        "mode": "engineering",
+        "note": _WORKSPACE_NOTE + "; the rule route is the IACS/CCS "
+                "design envelope - the static-wave teaching route is "
+                "NOT mixed in (the two differ by a factor 1.6, "
+                "AGENTS.md section 5)",
+    }
+    print(json.dumps(doc, ensure_ascii=False, indent=2))
+    return 0
+
+
 def _parse_span(spec: str, name: str) -> tuple[float, float]:
     """A ``lo:hi`` panel window in metres (A轮 hull-unfold)."""
     parts = str(spec).split(":")
@@ -2642,6 +2689,50 @@ def main(argv: list[str] | None = None) -> int:
     hull_damage.add_argument(
         "--workspace", default=".openhull_workspace.json")
 
+    hull_strength = sub.add_parser(
+        "hull-strength",
+        help="longitudinal strength: still-water girder + IACS/CCS "
+             "rule wave bending vs the allowable hull-girder stress "
+             "(Stage 3.6)",
+    )
+    hull_strength.add_argument(
+        "hull_id", help="handle from hull-register")
+    hull_strength.add_argument(
+        "--weight", dest="weight_kn", required=True, type=float,
+        metavar="W_KN",
+        help="total weight to distribute along the girder, kN")
+    hull_strength.add_argument(
+        "--draft", type=float, default=None, metavar="T_M",
+        help="even-keel draft in m (default: the ledger snapshot's "
+             "design draft)")
+    hull_strength.add_argument(
+        "--cb", required=True, type=float, metavar="CB",
+        help="block coefficient used by the rule formulas (floored "
+             "at 0.60 per the rule)")
+    hull_strength.add_argument(
+        "--xg", type=float, default=0.0, metavar="XG_M",
+        help="LCG offset from midship in m, POSITIVE toward the BOW "
+             "(default 0 = even distribution)")
+    hull_strength.add_argument(
+        "--full-form", action="store_true",
+        help="use the full-form trapezoid midbody b = 1.174 "
+             "(default thin-form b = 1.195)")
+    hull_strength.add_argument(
+        "--modulus-deck", required=True, type=float,
+        metavar="W_DECK_M3", help="deck section modulus, m^3")
+    hull_strength.add_argument(
+        "--modulus-keel", required=True, type=float,
+        metavar="W_KEEL_M3", help="keel section modulus, m^3")
+    hull_strength.add_argument(
+        "--material-k", type=float, default=1.0, metavar="K",
+        help="material conversion factor (1.0 mild steel, 0.78 at "
+             "315 N/mm2, 0.72 at 355, 0.68 at 390; default 1.0)")
+    hull_strength.add_argument(
+        "--density", type=float, default=1.025,
+        help="water density, t/m^3 (default 1.025)")
+    hull_strength.add_argument(
+        "--workspace", default=".openhull_workspace.json")
+
     gui = sub.add_parser(
         "gui",
         help="launch the local offline 3D workbench (Stage 1; "
@@ -2725,6 +2816,8 @@ def main(argv: list[str] | None = None) -> int:
             return _run_hull_loading(args)
         elif args.command == "hull-damage":
             return _run_hull_damage(args)
+        elif args.command == "hull-strength":
+            return _run_hull_strength(args)
         elif args.command == "gui":
             return _run_gui(args)
     except SpecValidationError as error:
