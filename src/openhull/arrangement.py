@@ -41,6 +41,7 @@ __all__ = [
     "Arrangement",
     "default_bulk_carrier_arrangement",
     "arrangement_from_taskbook",
+    "arrangement_from_compartments_block",
     "write_arrangement_chart",
     "export_arrangement_dxf",
 ]
@@ -69,6 +70,13 @@ class Compartment:
 
     x measured from the aft perpendicular (0 = AP, Lpp = FP); z
     above keel.  kind: peak / machinery / hold / tank / void.
+
+    ``y0_m`` / ``y1_m`` (Stage 3.3 extension, task-book fields of the
+    same names): the transverse bounds of the STARBOARD slice, m.
+    ``None`` (the 2D schematic's implicit reading) = full half-beam —
+    the compartment spans the moulded beam and the 3D module reports
+    the mirrored full volume.  The schematic drawing itself stays a
+    side view and ignores them.
     """
 
     name: str
@@ -77,6 +85,8 @@ class Compartment:
     x1_m: float
     z0_m: float
     z1_m: float
+    y0_m: float | None = None
+    y1_m: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -141,6 +151,36 @@ def default_bulk_carrier_arrangement(lpp_m: float, depth_m: float,
                        source="default bulk-carrier scheme")
 
 
+def arrangement_from_compartments_block(
+    block: dict, lpp_m: float, depth_m: float, beam_m: float,
+) -> Arrangement:
+    """Read a manual compartment block - the task book's ``arrangement``
+    section body, or the light compartment file ``{"compartments":
+    [...]}`` (the same entry fields, Stage 3.3)."""
+    if not isinstance(block.get("compartments"), list) \
+            or not block["compartments"]:
+        raise SpecValidationError(
+            "compartments", block.get("compartments"),
+            "a non-empty list of compartment entries",
+            "a manual layout declares its compartments as a list; "
+            "an empty or missing list covers no ship.")
+    comps = []
+    for entry in block["compartments"]:
+        comps.append(Compartment(
+            name=str(entry["name"]), kind=str(entry.get("kind", "void")),
+            x0_m=float(entry["x0_m"]), x1_m=float(entry["x1_m"]),
+            z0_m=float(entry["z0_m"]), z1_m=float(entry["z1_m"]),
+            y0_m=(None if entry.get("y0_m") is None
+                  else float(entry["y0_m"])),
+            y1_m=(None if entry.get("y1_m") is None
+                  else float(entry["y1_m"]))))
+    db_top = float(block.get("double_bottom_top_m", max(beam_m / 20.0, 1.0)))
+    return Arrangement(compartments=tuple(comps), lpp_m=lpp_m,
+                       depth_m=depth_m, beam_m=beam_m,
+                       double_bottom_top_m=db_top,
+                       source="task-book arrangement block")
+
+
 def arrangement_from_taskbook(data: dict, lpp_m: float, depth_m: float,
                               beam_m: float) -> Arrangement:
     """Read the optional ``arrangement`` block, else the default scheme.
@@ -176,17 +216,8 @@ def arrangement_from_taskbook(data: dict, lpp_m: float, depth_m: float,
                 double_bottom_top_m=override, source=arr.source,
             )
         return arr
-    comps = []
-    for entry in block["compartments"]:
-        comps.append(Compartment(
-            name=str(entry["name"]), kind=str(entry.get("kind", "void")),
-            x0_m=float(entry["x0_m"]), x1_m=float(entry["x1_m"]),
-            z0_m=float(entry["z0_m"]), z1_m=float(entry["z1_m"])))
-    db_top = float(block.get("double_bottom_top_m", max(beam_m / 20.0, 1.0)))
-    return Arrangement(compartments=tuple(comps), lpp_m=lpp_m,
-                       depth_m=depth_m, beam_m=beam_m,
-                       double_bottom_top_m=db_top,
-                       source="task-book arrangement block")
+    return arrangement_from_compartments_block(
+        block, lpp_m, depth_m, beam_m)
 
 
 def write_arrangement_chart(arrangement: Arrangement, path,

@@ -48,6 +48,7 @@ from .attitude import _clip_volume
 from .geometry import OffsetsTable
 from .hydrostatics import simpson
 from .spec import SpecValidationError
+from .stability import gz_curve
 from .stability import (
     _area_centroid,
     _clip_below_line,
@@ -57,7 +58,9 @@ from .stability import (
 __all__ = [
     "B2Step",
     "B2Position",
+    "KNTable",
     "b2_balance",
+    "kn_table",
 ]
 
 #: solver step size for the numerical Jacobian (m, deg, deg)
@@ -456,6 +459,192 @@ def b2_balance(
         cross_check_volume_m3=float(volume_b),
         cross_check_rel_diff=float(rel),
         steps=steps,
+    )
+
+
+@dataclass(frozen=True)
+class KNTable:
+    """KN cross-curve table (KG-independent shape ordinates, metres).
+
+    ``kn_m[i][j]`` is KN of ``displacements_t[i]`` at
+    ``angles_deg[j]``.  :meth:`kn_at` interpolates bilinearly between
+    grid nodes (angles/densities are the grid axes); :meth:`gz_at`
+    assembles the classical GZ = KN - KG*sin(phi).
+    """
+
+    displacements_t: tuple[float, ...]
+    angles_deg: tuple[float, ...]
+    density: float
+    depth_m: float
+    volume_tolerance: float
+    kn_m: tuple[tuple[float, ...], ...]
+
+    def kn_at(self, displacement_t: float, angle_deg: float) -> float:
+        """Bilinear KN inside the grid (exact on the nodes; both axes
+        refuse OUTSIDE the declared grid - no extrapolation)."""
+        if not math.isfinite(displacement_t) or displacement_t <= 0:
+            raise SpecValidationError(
+                "displacement", displacement_t, "finite displacement > 0",
+                "a KN reading needs a positive displacement.")
+        deltas = np.asarray(self.displacements_t, dtype=float)
+        angles = np.asarray(self.angles_deg, dtype=float)
+        grid = np.asarray(self.kn_m, dtype=float)
+        d_lo, d_hi = float(deltas[0]), float(deltas[-1])
+        a_lo, a_hi = float(angles[0]), float(angles[-1])
+        if not math.isfinite(angle_deg) or not a_lo <= angle_deg <= a_hi:
+            raise SpecValidationError(
+                "angle", angle_deg,
+                f"{a_lo:g} <= angle <= {a_hi:g} deg (the declared grid)",
+                "the interpolation stays INSIDE the grid; below the "
+                "first angle KN would have to be extrapolated (KN -> 0 "
+                "as phi -> 0 by definition) - refusing beats inventing "
+                "a number.")
+        if not d_lo <= displacement_t <= d_hi:
+            raise SpecValidationError(
+                "displacement", displacement_t,
+                f"{d_lo:g} <= displacement <= {d_hi:g} t (the declared "
+                "grid)",
+                "the interpolation stays INSIDE the grid; extrapolating "
+                "a shape ordinate beyond the computed displacements "
+                "invents a number - refusing.")
+
+        def axis(values: np.ndarray, x: float) -> tuple[int, float]:
+            n = values.size
+            if n == 1:
+                return 0, 0.0
+            lo = int(np.searchsorted(values, x, side="right") - 1)
+            lo = min(max(lo, 0), n - 2)
+            return lo, (x - values[lo]) / (values[lo + 1] - values[lo])
+
+        di, td = axis(deltas, displacement_t)
+        ai, ta = axis(angles, angle_deg)
+        d2, a2 = min(di + 1, deltas.size - 1), min(ai + 1, angles.size - 1)
+        c00, c10 = grid[di, ai], grid[d2, ai]
+        c01, c11 = grid[di, a2], grid[d2, a2]
+        top = c00 + (c10 - c00) * td
+        bot = c01 + (c11 - c01) * td
+        return float(top + (bot - top) * ta)
+
+    def gz_at(self, displacement_t: float, kg_m: float,
+              angle_deg: float) -> float:
+        """The classical assembly GZ = KN - KG*sin(angle)."""
+        if not math.isfinite(kg_m):
+            raise SpecValidationError(
+                "kg", kg_m, "a finite KG",
+                "the restoring-arm assembly needs the centre of "
+                "gravity height.")
+        return self.kn_at(displacement_t, angle_deg)             - kg_m * math.sin(math.radians(angle_deg))
+
+    def to_dict(self) -> dict:
+        return {
+            "displacements_t": [float(d) for d in self.displacements_t],
+            "angles_deg": [float(a) for a in self.angles_deg],
+            "density": float(self.density),
+            "depth_m": float(self.depth_m),
+            "volume_tolerance": float(self.volume_tolerance),
+            "kn_m": [[float(v) for v in row] for row in self.kn_m],
+        }
+
+
+def kn_table(
+    table: OffsetsTable,
+    *,
+    displacements_t: tuple[float, ...] | list[float],
+    angles_deg: tuple[float, ...] | list[float] = tuple(range(10, 81, 10)),
+    depth_m: float | None = None,
+    density: float = 1.025,
+    volume_tolerance: float = 1e-3,
+) -> "KNTable":
+    """KN cross-curve table (Stage 3.2): KN per displacement x heel.
+
+    KN is the classical KG-independent shape ordinate: the
+    perpendicular from the keel-centreline origin K to the buoyancy
+    line of action at the equal-volume heeled waterline, so that
+    GZ = KN - KG*sin(phi) for ANY centre of gravity (the table feeds
+    loading computers exactly for that reason).
+
+    The even-keel slice DELEGATES to the proven gz_curve chain with
+    KG = 0 and reads its shape arms - the identity against the
+    existing stability chain holds BY CONSTRUCTION, not by luck.  (A
+    trim-held KN variant is deliberately NOT offered: at nonzero trim
+    the classical 'KN - KG*sin(phi)' assembly stops being exact and a
+    KG-independent cross curve loses its meaning; trimmed GZ comes
+    from the B2 balance at declared loading conditions instead -
+    increment 3.4.)
+
+    Args:
+        table: offsets grid.
+        displacements_t: one KN row per displacement, t (finite, > 0).
+        angles_deg: heel angles, deg, each in [0, 80] (the large-angle
+            domain the wall-sided rings declare).
+        depth_m: moulded depth the wall-sided rings close at; defaults
+            to the deepest tabulated waterline (declared: the table
+            then carries no deck-side extension).
+        density: water density, t/m^3.
+        volume_tolerance: equal-volume bound per curve point.
+
+    Returns:
+        :class:`KNTable` with bilinear :meth:`KNTable.kn_at` and the
+        classical :meth:`KNTable.gz_at` assembly.
+    """
+    deltas = tuple(float(d) for d in displacements_t)
+    angles = tuple(float(a) for a in angles_deg)
+    for d in deltas:
+        if not math.isfinite(d) or d <= 0:
+            raise SpecValidationError(
+                "displacements_t", d, "finite displacement > 0",
+                "a KN row needs a positive displacement; W <= 0 has no "
+                "heeled waterline.")
+    for a in angles:
+        if not math.isfinite(a) or not 0.0 < a <= 80.0:
+            raise SpecValidationError(
+                "angles_deg", a, "0 < angle <= 80 deg",
+                "at phi = 0 the equal-volume waterline IS the even "
+                "keel (KN would be 0 by definition); the curve points "
+                "start above it, matching the gz chain's declared "
+                "domain.")
+    if not angles or not deltas:
+        raise SpecValidationError(
+            "KN table grid", (len(deltas), len(angles)),
+            "at least one displacement AND one angle",
+            "an empty grid produces an empty table - refusing beats "
+            "returning a shell nothing can read.")
+    if len(set(angles)) < 2:
+        raise SpecValidationError(
+            "angles_deg", angles,
+            "at least two DISTINCT angles",
+            "the even-keel slice delegates to the gz chain, which "
+            "computes curve characteristics (maximum/vanishing) over "
+            "the angle sequence; a single-angle request should pass "
+            "two angles and read its column.")
+    deltas = tuple(sorted(deltas))
+    angles = tuple(sorted(angles))     # grid axes ascend for kn_at
+    top = float(np.max(table.waterlines))
+    if depth_m is None:
+        depth_m = top                      # no deck-side extension
+    depth_m = float(depth_m)
+    if not math.isfinite(depth_m) or depth_m < top:
+        raise SpecValidationError(
+            "depth_m", depth_m,
+            f">= the deepest tabulated waterline ({top:.3f} m)",
+            "the wall-sided rings run from the keel to the moulded "
+            "depth; a depth below the top row would truncate the "
+            "geometry the offsets carry.")
+
+    kn_rows: list[tuple[float, ...]] = []
+    for delta in deltas:
+        curve = gz_curve(table, delta, kg_m=0.0, depth_m=depth_m,
+                         density=density, angles_deg=angles,
+                         volume_tolerance=volume_tolerance,
+                         allow_zero_kg=True)
+        kn_rows.append(tuple(p.shape_arm_m for p in curve.points))
+    return KNTable(
+        displacements_t=deltas,
+        angles_deg=angles,
+        density=float(density),
+        depth_m=depth_m,
+        volume_tolerance=float(volume_tolerance),
+        kn_m=tuple(kn_rows),
     )
 
 

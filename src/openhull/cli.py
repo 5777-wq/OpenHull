@@ -1719,6 +1719,199 @@ def _run_hull_iges(args) -> int:
     return 0
 
 
+def _float_list(spec: str, name: str) -> list[float]:
+    """A comma-separated float list (KN grid axes, Stage 3.2)."""
+    out: list[float] = []
+    for token in str(spec).split(","):
+        token = token.strip()
+        if not token:
+            continue
+        try:
+            out.append(float(token))
+        except ValueError as error:
+            raise SpecValidationError(
+                name, spec, "comma-separated numbers (e.g. 20000,30000)",
+                f"{name} carries a non-numeric token {token!r}.") from error
+    if not out:
+        raise SpecValidationError(
+            name, spec, "at least one number",
+            f"{name} is empty; the KN grid needs values.")
+    return out
+
+
+def _run_hull_kn(args) -> int:
+    """hull-kn: the KN cross-curve table for a registered hull."""
+    from .b2 import kn_table
+
+    ws = Workspace.load(args.workspace)
+    snap = ws.hull(args.hull_id)
+    table = ws.table(args.hull_id)
+    deltas = _float_list(args.displacements, "--displacements")
+    angles = (tuple(range(10, 81, 10)) if args.angles is None
+              else tuple(_float_list(args.angles, "--angles")))
+    kn = kn_table(table, displacements_t=deltas, angles_deg=angles,
+                  depth_m=args.depth, volume_tolerance=args.volume_tol)
+    doc = {
+        "ok": True,
+        "hull_id": args.hull_id,
+        "hull": {"lpp_m": snap.lpp_m, "beam_m": snap.beam_m,
+                 "draft_m": snap.draft_m},
+        "displacements_t": list(kn.displacements_t),
+        "angles_deg": list(kn.angles_deg),
+        "depth_m": kn.depth_m,
+        "density": kn.density,
+        "volume_tolerance": kn.volume_tolerance,
+        "kn_m": [list(row) for row in kn.kn_m],
+        "assembly": "GZ = KN - KG*sin(phi) (KG-independent shape table)",
+        "mode": "engineering",
+        "note": _WORKSPACE_NOTE,
+    }
+    if args.csv:
+        target = Path(args.csv)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        lines = ["displacement_t,"
+                 + ",".join(f"KN_deg_{a:g}" for a in kn.angles_deg)]
+        for d, row in zip(kn.displacements_t, kn.kn_m):
+            lines.append(f"{d:.1f}," + ",".join(f"{v:.4f}" for v in row))
+        target.write_text("\n".join(lines) + "\n", encoding="utf-8-sig")
+        doc["csv"] = str(target)
+        print(f"KN table CSV -> {target}", file=sys.stderr)
+    print(json.dumps(doc, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _load_compartment_yaml(path) -> dict:
+    """The light compartment file (Stage 3.3): a mapping with a
+    non-empty ``compartments`` list - the same entry fields as the
+    task book's arrangement block, without the full task-book schema."""
+    if not path.exists():
+        raise SpecValidationError(
+            "compartment file", str(path), "an existing YAML file",
+            "the compartment file declares the boxes the capacity "
+            "report intersects with the hull; without it there is "
+            "nothing to report.")
+    if not path.is_file():
+        raise SpecValidationError(
+            "compartment file", str(path), "an existing YAML file",
+            "the path exists but is a directory; give the path to the "
+            "compartment YAML file itself.")
+    try:
+        text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as error:
+        raise SpecValidationError(
+            "compartment file", str(path), "a UTF-8 encoded YAML file",
+            f"the file is not valid UTF-8 ({error.reason} near byte "
+            f"{error.start}); re-save as UTF-8.") from error
+    try:
+        data = _strict_yaml_load(text)
+    except yaml.YAMLError as error:
+        mark = getattr(error, "problem_mark", None)
+        where = f" at line {mark.line + 1}" if mark else ""
+        problem = getattr(error, "problem", None) or str(error)
+        raise SpecValidationError(
+            "compartment file", str(path), "well-formed YAML",
+            f"the file could not be parsed as YAML{where}: {problem}."
+        ) from error
+    if not isinstance(data, dict):
+        raise SpecValidationError(
+            "compartment file", str(path), "a YAML mapping",
+            "the compartment file must be a mapping with a "
+            f"``compartments`` list; the file parsed to "
+            f"{type(data).__name__}.")
+    unknown = [k for k in data
+               if k not in ("compartments", "double_bottom_top_m")]
+    if unknown:
+        raise SpecValidationError(
+            "compartment file keys", "; ".join(str(k) for k in unknown[:6]),
+            "compartments / double_bottom_top_m",
+            "the light compartment file carries only the compartments "
+            "list and the optional double_bottom_top_m; a full task "
+            "book (requirements, constraints, ...) belongs to "
+            "`--taskbook`.")
+    if not isinstance(data.get("compartments"), list) \
+            or not data["compartments"]:
+        raise SpecValidationError(
+            "compartments", data.get("compartments"),
+            "a non-empty list of compartment entries",
+            "the file declares no compartments; nothing to report.")
+    return data
+
+
+def _run_hull_compartments(args) -> int:
+    """hull-compartments: net capacity (volume / centroid / sounding
+    table) of declared compartments intersected with a registered hull.
+    Input: a light compartment file, a full task book's arrangement
+    block, or (default) the declared bulk-carrier scheme."""
+    import numpy as _np
+
+    from .arrangement import (
+        arrangement_from_compartments_block,
+        arrangement_from_taskbook,
+        default_bulk_carrier_arrangement,
+    )
+    from .compartments import compartment_volumes
+
+    if args.compartments and args.taskbook:
+        raise SpecValidationError(
+            "compartment source", "--compartments + --taskbook",
+            "one compartment source",
+            "give the light compartment file OR the full task book, "
+            "not both; the default bulk-carrier scheme applies when "
+            "neither is given.")
+    ws = Workspace.load(args.workspace)
+    snap = ws.hull(args.hull_id)
+    table = ws.table(args.hull_id)
+    top_wl = float(_np.max(table.waterlines))
+    depth_hint = args.depth if args.depth is not None else top_wl
+    if args.taskbook:
+        data = _load_taskbook(Path(args.taskbook))
+        arrangement = arrangement_from_taskbook(
+            data, lpp_m=snap.lpp_m, depth_m=depth_hint,
+            beam_m=snap.beam_m)
+    elif args.compartments:
+        data = _load_compartment_yaml(Path(args.compartments))
+        arrangement = arrangement_from_compartments_block(
+            data, lpp_m=snap.lpp_m, depth_m=depth_hint,
+            beam_m=snap.beam_m)
+    else:
+        arrangement = default_bulk_carrier_arrangement(
+            snap.lpp_m, depth_hint, snap.beam_m)
+    rep = compartment_volumes(
+        table, arrangement, depth_m=args.depth,
+        sounding_levels=args.levels, crosscheck_columns=args.columns)
+    doc = {
+        "ok": True,
+        "hull_id": args.hull_id,
+        "hull": {"lpp_m": snap.lpp_m, "beam_m": snap.beam_m,
+                 "draft_m": snap.draft_m},
+        "depth_m": rep.depth_m,
+        "arrangement_source": rep.arrangement_source,
+        "path_a": rep.path_a,
+        "path_b": rep.path_b,
+        "crosscheck_gate": rep.crosscheck_gate,
+        "total_volume_m3": rep.total_volume_m3,
+        "compartments": [c.to_dict() for c in rep.compartments],
+        "mode": "engineering",
+        "note": _WORKSPACE_NOTE + "; volumes are the MIRRORED "
+                "(full-entry) figures - a wing box y0 > 0 reports the "
+                "P+S pair; sounding tables assume the ship upright",
+    }
+    if args.csv:
+        target = Path(args.csv)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        lines = ["compartment,level_m,volume_m3,cx_m,cy_slice_m,cz_m"]
+        for c in rep.compartments:
+            for s in c.sounding:
+                lines.append(
+                    f"\"{c.name}\",{s.level_m:.3f},{s.volume_m3:.3f},"
+                    f"{s.cx_m:.3f},{s.cy_slice_m:.3f},{s.cz_m:.3f}")
+        target.write_text("\n".join(lines) + "\n", encoding="utf-8-sig")
+        doc["csv"] = str(target)
+        print(f"sounding table CSV -> {target}", file=sys.stderr)
+    print(json.dumps(doc, ensure_ascii=False, indent=2))
+    return 0
+
+
 def _parse_span(spec: str, name: str) -> tuple[float, float]:
     """A ``lo:hi`` panel window in metres (A轮 hull-unfold)."""
     parts = str(spec).split(":")
@@ -2124,6 +2317,31 @@ def main(argv: list[str] | None = None) -> int:
     hull_ffd.add_argument(
         "--workspace", default=".openhull_workspace.json")
 
+    hull_kn = sub.add_parser(
+        "hull-kn",
+        help="KN cross-curve table for a registered hull "
+             "(KG-independent shape ordinates, Stage 3.2)",
+    )
+    hull_kn.add_argument("hull_id", help="handle from hull-register")
+    hull_kn.add_argument(
+        "--displacements", required=True, metavar="T1,T2,...",
+        help="comma-separated displacements in t (one KN row each)")
+    hull_kn.add_argument(
+        "--angles", default=None, metavar="A1,A2,...",
+        help="comma-separated heel angles in deg (default 10,20,...,80)")
+    hull_kn.add_argument(
+        "--depth", type=float, required=True, metavar="MOULDED_DEPTH_M",
+        help="moulded depth in m - the height the wall-sided rings "
+             "close at (the drawing's 型深)")
+    hull_kn.add_argument(
+        "--volume-tol", type=float, default=1e-3,
+        help="equal-volume bound per curve point (default 1e-3)")
+    hull_kn.add_argument(
+        "--csv", default=None, metavar="CSV_PATH",
+        help="also write the KN table as a CSV (UTF-8-SIG)")
+    hull_kn.add_argument(
+        "--workspace", default=".openhull_workspace.json")
+
     hull_unfold = sub.add_parser(
         "hull-unfold",
         help="flatten one shell panel of a registered hull "
@@ -2148,6 +2366,40 @@ def main(argv: list[str] | None = None) -> int:
         help="also write the 1:1 plate DXF (outline + ruling grid + "
              "area annotation)")
     hull_unfold.add_argument(
+        "--workspace", default=".openhull_workspace.json")
+
+    hull_compartments = sub.add_parser(
+        "hull-compartments",
+        help="net capacity (volume / centroid / sounding table) of "
+             "declared compartments intersected with a registered hull "
+             "(Stage 3.3)",
+    )
+    hull_compartments.add_argument("hull_id", help="handle from hull-register")
+    hull_compartments.add_argument(
+        "--compartments", default=None, metavar="YAML_PATH",
+        help="light compartment file: {compartments: [{name, kind, "
+             "x0_m, x1_m, [y0_m, y1_m], z0_m, z1_m}, ...]} - the same "
+             "entry fields as the task book arrangement block; "
+             "omitted -> the default bulk-carrier scheme")
+    hull_compartments.add_argument(
+        "--taskbook", default=None, metavar="YAML_PATH",
+        help="full task book: its optional arrangement block declares "
+             "the compartments instead")
+    hull_compartments.add_argument(
+        "--depth", type=float, default=None, metavar="MOULDED_DEPTH_M",
+        help="wall-sided closure height in m (default: the deepest "
+             "height any compartment reaches)")
+    hull_compartments.add_argument(
+        "--levels", type=int, default=11,
+        help="sounding-table rows per compartment (default 11)")
+    hull_compartments.add_argument(
+        "--columns", type=int, default=24,
+        help="cross-check ray columns per axis (default 24)")
+    hull_compartments.add_argument(
+        "--csv", default=None, metavar="CSV_PATH",
+        help="also write the sounding tables as one long-format CSV "
+             "(UTF-8-SIG)")
+    hull_compartments.add_argument(
         "--workspace", default=".openhull_workspace.json")
 
     gui = sub.add_parser(
@@ -2225,6 +2477,10 @@ def main(argv: list[str] | None = None) -> int:
             return _run_hull_ffd(args)
         elif args.command == "hull-unfold":
             return _run_hull_unfold(args)
+        elif args.command == "hull-kn":
+            return _run_hull_kn(args)
+        elif args.command == "hull-compartments":
+            return _run_hull_compartments(args)
         elif args.command == "gui":
             return _run_gui(args)
     except SpecValidationError as error:

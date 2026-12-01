@@ -785,6 +785,7 @@ def gz_curve(
     angles_deg: Sequence[float] = tuple(range(10, 81, 10)),
     volume_tolerance: float = GZ_VOLUME_TOLERANCE,
     max_iterations: int = 30,
+    allow_zero_kg: bool = False,
 ) -> GZCurveResult:
     """Static stability curve l(phi) for one loading condition.
 
@@ -828,12 +829,16 @@ def gz_curve(
             "the loading condition displaces the hull; a non-positive "
             "displacement has no heeled waterline to balance.",
         )
-    if not math.isfinite(kg_m) or kg_m <= 0:
+    if not math.isfinite(kg_m) or kg_m < 0 or (
+            kg_m == 0.0 and not allow_zero_kg):
         raise SpecValidationError(
-            "kg", kg_m, "finite KG > 0",
+            "kg", kg_m,
+            "finite KG > 0 (or KG = 0 with allow_zero_kg)",
             "the centre of gravity height is a positive coordinate "
             "above the keel; Eq.(5-1) subtracts KG*sin(phi) from the "
-            "shape arm.",
+            "shape arm.  KG = 0 turns the curve into the SHAPE arm "
+            "itself (KN, Stage 3.2's cross-curve ordinate) and is "
+            "accepted only when the caller declares that intent.",
         )
     if kg_m >= depth_m:
         raise SpecValidationError(

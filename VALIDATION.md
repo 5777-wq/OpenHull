@@ -1201,6 +1201,20 @@ whitelisted lattice/divergence machinery.
 | ⚪ small closures | `mcp_server.__all__` gained the previously missing `tool_hull_template`; `tool_hull_model(register=...)` without a workspace now carries the ephemeral-ledger note (like every other handle tool); `README.en.md` count synced to the new total | `test_mcp_server` (14 passed incl. the protocol-level tool list) |
 | Regression | full suite green, ruff clean | `pytest`; `uvx ruff check src tests` |
 
+## Stage 3 increments 3.1–3.3 — arbitrary floating attitude, KN cross curves, true 3D compartments (2026-11-30/12-01)
+
+| Item | Disposition | Check |
+|---|---|---|
+| 3.1 B2 arbitrary floating attitude (draft + trim + heel in balance) | `b2.b2_balance`: damped Newton on (T_mid, trim, heel), residual triple (ρV−W, x_B−LCG, y_B−TCG), seeded from the proven 2-DOF chain; path A = tabulated section rings (wall-sided to depth) clipped per station against the heeled/trimmed line + Simpson; path B = the authoritative table lofted into a closed Catmull-Rom mesh clipped by signed tetrahedra (`attitude._clip_volume` extracted, shared); `pin_trim` for prismatic hulls | flat-barge closed form: heel 19.299° vs atan(0.35) = 19.290°, V heel-independent 2400 m³, two-path diff 1.1e-15; zero-TCG reproduces `floating_position`; mirrored TCG mirrors heel; `tests/test_stage3_b2.py` b1–b7 |
+| 3.1 two-path gate declaration | at 21-station table resolution the parabolic (Simpson) vs chordal/spline readings of the SAME data differ ~0.4 % on a curved hull (measured Series 60: 96 663 vs 96 301); the gate 5e-3 sits above that data signature while implementation bugs show order-1 discrepancies; the linear loft converges to the CHORDAL geometry (0.3 %, no subdivision density removes it) so the loft curves by Catmull-Rom (measured 2.97e-3 → 1.51e-3) | declaration + measurement notes in `b2.py`; gate refusal covered by the b-series |
+| 3.2 KN cross curves (KG-independent shape ordinates) | `b2.kn_table`/`KNTable`: the even-keel slice DELEGATES to `gz_curve(KG=0)` (new `allow_zero_kg` flag; default contract verbatim) and reads its shape arms — the identity against the proven chain holds BY CONSTRUCTION; GZ = KN − KG·sinφ assembles identically; bilinear `kn_at` refuses outside both grid axes; TRIMMED KN deliberately not offered (nonzero trim breaks the classical assembly — trimmed GZ belongs to 3.4's B2 loading conditions) | k1/k2 exact identities vs the gz chain; barge KN 1.11878 vs the B2-projected B(y, z) 1.11912 (angle tolerance); `tests/test_stage3_kn.py` k1–k6 incl. the CLI subprocess contract |
+| 3.3 true 3D compartments + sounding tables | `compartments.py`: task-book compartment boxes (name/kind/x/y/z) ∩ hull = net volume, centroid, sounding table. Both paths share ONE declared geometry and keep INDEPENDENT quadratures: path A sections the loft's sub-station rings (Sutherland-Hodgman clip to the box, piecewise-quadratic curves integrated ANALYTICALLY — exact at any compartment boundary), path B probes the tessellated mesh with transverse ray columns (midpoint x-z grid, y-intervals exact by parity walk) | barge closed form: volumes/centroids EXACT (fill 1.0, two-path ~1e-16), whole-hull box == hydrostatic volume; sounding rows closed-form per level, strictly monotone, top row == compartment volume; `tests/test_stage3_compartments.py` c1–c6 |
+| 3.3 path-A geometry decision (measured) | the bare 21-station area (parabolic Bonjean) reading disagreed with the loft by **11 % on the Series 60 aft peak** (the whole-hull 0.4 % ambiguity concentrates on short high-curve compartments); capacity numbers must match the hull the user SEES, so path A also reads the Catmull-Rom loft — after the change the hardest compartment cross-checks at 3.3e-3 ≤ gate 5e-3, midbody holds at 4e-5 | measurement notes in `compartments.py`; c5 real-ship gate asserts |
+| 3.3 ray-casting robustness | Möller–Trumbore's t is the ray PARAMETER (an absolute-y misread zeroes everything); a ray crossing a SHARED mesh edge (quad diagonal, ring border) is reported by BOTH adjacent triangles, collapsing the parity walk — crossings merge inside a tolerance before pairing | anchored by the closed-form tests (relB ≈ 0 on the barge, where every edge class is exercised) |
+| 3.3 reporting conventions (declared) | volumes are the MIRRORED full-entry figures (2 × starboard slice: a full-beam box is the whole compartment, a wing box the P+S pair — the capacity-table convention); sounding tables assume the ship upright (v1 scope); `total_volume_m3` is the arithmetic sum, NOT a hull volume; `arrangement.Compartment` gains optional `y0_m`/`y1_m` (task-book fields of the same names, 2D behaviour untouched) | docstring declarations; c4 schema-extension asserts |
+| 3.3 CLI `hull-compartments` | three input paths: a light compartment YAML (`--compartments`), a full task book's arrangement block (`--taskbook`), or the declared default bulk-carrier scheme; `--depth` closure height (refuses when it would shear a compartment top), `--levels`, `--columns`, `--csv` long-format sounding table; refusals: out-of-envelope bounds, empty spans, degenerate levels, a box that misses the hull entirely | c6 subprocess contract (JSON + CSV; exit-2 refusal with the four elements) |
+| Regression | full suite green (716 after 3.3), ruff clean; facade counts synced | `pytest`; `uvx ruff check src tests` |
+
 ## v1.9.0 — selectable resistance method
 
 | Item | Disposition | Check |
@@ -1218,7 +1232,7 @@ whitelisted lattice/divergence machinery.
 ## Reproducing
 
 ```bash
-uv run pytest                        # 697 tests (the JBC archive tests run when OPENHULL_JBC_IGES_ARCHIVE is set; optional-extra tests skip when the extra is absent)
+uv run pytest                        # 716 tests (the JBC archive tests run when OPENHULL_JBC_IGES_ARCHIVE is set; optional-extra tests skip when the extra is absent)
 uv run openhull run examples/taskbook_bulk_carrier.yaml --csv > table.csv
 ```
 
