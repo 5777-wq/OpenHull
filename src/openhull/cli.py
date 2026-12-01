@@ -1842,40 +1842,12 @@ def _run_hull_compartments(args) -> int:
     table) of declared compartments intersected with a registered hull.
     Input: a light compartment file, a full task book's arrangement
     block, or (default) the declared bulk-carrier scheme."""
-    import numpy as _np
-
-    from .arrangement import (
-        arrangement_from_compartments_block,
-        arrangement_from_taskbook,
-        default_bulk_carrier_arrangement,
-    )
     from .compartments import compartment_volumes
 
-    if args.compartments and args.taskbook:
-        raise SpecValidationError(
-            "compartment source", "--compartments + --taskbook",
-            "one compartment source",
-            "give the light compartment file OR the full task book, "
-            "not both; the default bulk-carrier scheme applies when "
-            "neither is given.")
     ws = Workspace.load(args.workspace)
     snap = ws.hull(args.hull_id)
     table = ws.table(args.hull_id)
-    top_wl = float(_np.max(table.waterlines))
-    depth_hint = args.depth if args.depth is not None else top_wl
-    if args.taskbook:
-        data = _load_taskbook(Path(args.taskbook))
-        arrangement = arrangement_from_taskbook(
-            data, lpp_m=snap.lpp_m, depth_m=depth_hint,
-            beam_m=snap.beam_m)
-    elif args.compartments:
-        data = _load_compartment_yaml(Path(args.compartments))
-        arrangement = arrangement_from_compartments_block(
-            data, lpp_m=snap.lpp_m, depth_m=depth_hint,
-            beam_m=snap.beam_m)
-    else:
-        arrangement = default_bulk_carrier_arrangement(
-            snap.lpp_m, depth_hint, snap.beam_m)
+    arrangement = _resolve_arrangement(args, snap, table)
     rep = compartment_volumes(
         table, arrangement, depth_m=args.depth,
         sounding_levels=args.levels, crosscheck_columns=args.columns)
@@ -1908,6 +1880,143 @@ def _run_hull_compartments(args) -> int:
         target.write_text("\n".join(lines) + "\n", encoding="utf-8-sig")
         doc["csv"] = str(target)
         print(f"sounding table CSV -> {target}", file=sys.stderr)
+    print(json.dumps(doc, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _load_condition_yaml(path) -> dict:
+    """The light loading-condition file (Stage 3.4): a mapping whose
+    ``condition`` block declares the lightship and the load items.
+    The block itself is audited by loading.condition_from_dict."""
+    if not path.exists():
+        raise SpecValidationError(
+            "condition file", str(path), "an existing YAML file",
+            "the condition file declares the lightship and the load "
+            "items; without it there is no condition to load.")
+    if not path.is_file():
+        raise SpecValidationError(
+            "condition file", str(path), "an existing YAML file",
+            "the path exists but is a directory; give the path to the "
+            "condition YAML file itself.")
+    try:
+        text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as error:
+        raise SpecValidationError(
+            "condition file", str(path), "a UTF-8 encoded YAML file",
+            f"the file is not valid UTF-8 ({error.reason} near byte "
+            f"{error.start}); re-save as UTF-8.") from error
+    try:
+        data = _strict_yaml_load(text)
+    except yaml.YAMLError as error:
+        mark = getattr(error, "problem_mark", None)
+        where = f" at line {mark.line + 1}" if mark else ""
+        problem = getattr(error, "problem", None) or str(error)
+        raise SpecValidationError(
+            "condition file", str(path), "well-formed YAML",
+            f"the file could not be parsed as YAML{where}: {problem}."
+        ) from error
+    if not isinstance(data, dict):
+        raise SpecValidationError(
+            "condition file", str(path), "a YAML mapping",
+            "the condition file must be a mapping with a "
+            f"``condition`` block; the file parsed to "
+            f"{type(data).__name__}.")
+    unknown = [k for k in data if k != "condition"]
+    if unknown:
+        raise SpecValidationError(
+            "condition file keys", "; ".join(str(k) for k in unknown[:6]),
+            "condition",
+            "the light condition file carries only the ``condition`` "
+            "block; compartment declarations belong to "
+            "``--compartments`` and the full task book to "
+            "``--taskbook``.")
+    return data
+
+
+def _resolve_arrangement(args, snap, table):
+    """The arrangement source shared by hull-compartments and
+    hull-loading: a light compartment file, a task book's arrangement
+    block, or the default bulk-carrier scheme."""
+    import numpy as _np
+
+    from .arrangement import (
+        arrangement_from_compartments_block,
+        arrangement_from_taskbook,
+        default_bulk_carrier_arrangement,
+    )
+
+    if args.compartments and args.taskbook:
+        raise SpecValidationError(
+            "compartment source", "--compartments + --taskbook",
+            "one compartment source",
+            "give the light compartment file OR the full task book, "
+            "not both; the default bulk-carrier scheme applies when "
+            "neither is given.")
+    top_wl = float(_np.max(table.waterlines))
+    depth_hint = args.depth if args.depth is not None else top_wl
+    if args.taskbook:
+        data = _load_taskbook(Path(args.taskbook))
+        return arrangement_from_taskbook(
+            data, lpp_m=snap.lpp_m, depth_m=depth_hint,
+            beam_m=snap.beam_m)
+    if args.compartments:
+        data = _load_compartment_yaml(Path(args.compartments))
+        return arrangement_from_compartments_block(
+            data, lpp_m=snap.lpp_m, depth_m=depth_hint,
+            beam_m=snap.beam_m)
+    return default_bulk_carrier_arrangement(
+        snap.lpp_m, depth_hint, snap.beam_m)
+
+
+def _run_hull_loading(args) -> int:
+    """hull-loading: assemble a standard loading condition (declared
+    lightship + compartment fill items), balance it with the Stage
+    3.1 B2 chain and summarize the corrected initial stability."""
+    from .compartments import compartment_volumes as _cap_gate
+    from .loading import condition_from_dict, load_condition
+
+    if not args.condition:
+        raise SpecValidationError(
+            "--condition", None, "a condition YAML file",
+            "hull-loading assembles ONE declared condition; pass the "
+            "light condition file (lightship + load items).")
+    ws = Workspace.load(args.workspace)
+    snap = ws.hull(args.hull_id)
+    table = ws.table(args.hull_id)
+    arrangement = _resolve_arrangement(args, snap, table)
+    condition = condition_from_dict(
+        _load_condition_yaml(Path(args.condition)))
+    result = load_condition(
+        table, arrangement, condition, depth_m=args.depth,
+        sounding_levels=args.levels, crosscheck_columns=args.columns)
+    # the capacity report rides along as the compartments' own audit
+    # (same declared geometry, its two-path gate already pinned there)
+    capacity = _cap_gate(
+        table, arrangement, depth_m=args.depth,
+        sounding_levels=args.levels, crosscheck_columns=args.columns)
+    payload = result.to_dict()
+    doc = {
+        "ok": True,
+        "hull_id": args.hull_id,
+        "hull": {"lpp_m": snap.lpp_m, "beam_m": snap.beam_m,
+                 "draft_m": snap.draft_m},
+        "arrangement_source": capacity.arrangement_source,
+        "condition": payload["condition"],
+        "items": [i.to_dict() for i in result.items],
+        "assembly": payload["assembly"],
+        "attitude": payload["attitude"],
+        "stability": payload["stability"],
+        "readback_rel_diff": result.readback_rel_diff,
+        "compartments": [c.to_dict() for c in capacity.compartments],
+        "mode": "engineering",
+        "note": _WORKSPACE_NOTE + "; load items are centreline-"
+                "symmetric (a wing box loads the P+S pair, 3.3's "
+                "mirroring convention) - asymmetry enters via the "
+                "lightship's declared TCG; the stability summary "
+                "reads even-keel hydrostatics at the balanced mid "
+                "draft (the small-heel loading-computer convention, "
+                "declared)",
+    }
     print(json.dumps(doc, ensure_ascii=False, indent=2))
     return 0
 
@@ -2402,6 +2511,43 @@ def main(argv: list[str] | None = None) -> int:
     hull_compartments.add_argument(
         "--workspace", default=".openhull_workspace.json")
 
+    hull_loading = sub.add_parser(
+        "hull-loading",
+        help="assemble a standard loading condition (declared "
+             "lightship + compartment fill items), balance it with "
+             "the 3-DOF attitude chain and summarize the corrected "
+             "initial stability (Stage 3.4)",
+    )
+    hull_loading.add_argument("hull_id", help="handle from hull-register")
+    hull_loading.add_argument(
+        "--condition", required=True, metavar="YAML_PATH",
+        help="light condition file: {condition: {name, lightship: "
+             "{weight_t, lcg_m, vcg_m, [tcg_m]}, items: "
+             "[{compartment, fill_ratio, [density_t_m3]}]}}")
+    hull_loading.add_argument(
+        "--compartments", default=None, metavar="YAML_PATH",
+        help="light compartment file declaring the compartments the "
+             "items address (same fields as the task book arrangement "
+             "block); omitted -> the default bulk-carrier scheme")
+    hull_loading.add_argument(
+        "--taskbook", default=None, metavar="YAML_PATH",
+        help="full task book: its optional arrangement block declares "
+             "the compartments instead")
+    hull_loading.add_argument(
+        "--depth", type=float, default=None, metavar="MOULDED_DEPTH_M",
+        help="wall-sided closure height in m (default: the deepest "
+             "height any compartment reaches)")
+    hull_loading.add_argument(
+        "--levels", type=int, default=21,
+        help="capacity-grid rows per compartment for the fill -> "
+             "level inversion (default 21)")
+    hull_loading.add_argument(
+        "--columns", type=int, default=24,
+        help="cross-check ray columns per axis for the compartment "
+             "audit riding along (default 24)")
+    hull_loading.add_argument(
+        "--workspace", default=".openhull_workspace.json")
+
     gui = sub.add_parser(
         "gui",
         help="launch the local offline 3D workbench (Stage 1; "
@@ -2481,6 +2627,8 @@ def main(argv: list[str] | None = None) -> int:
             return _run_hull_kn(args)
         elif args.command == "hull-compartments":
             return _run_hull_compartments(args)
+        elif args.command == "hull-loading":
+            return _run_hull_loading(args)
         elif args.command == "gui":
             return _run_gui(args)
     except SpecValidationError as error:

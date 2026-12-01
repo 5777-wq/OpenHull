@@ -393,6 +393,31 @@ def _resolved_bounds(
             "z0_m": float(comp.z0_m), "z1_m": float(comp.z1_m)}
 
 
+def _loft_layers(
+    table: OffsetsTable, depth: float, subdivisions: int,
+) -> tuple[np.ndarray, list, np.ndarray]:
+    """The declared loft, three ways at once (shared by the capacity
+    and loading paths): the closed mesh for the ray-column path, the
+    whole ring layers for section reading, and each layer's x."""
+    rings = _refined_rings(table, depth)
+    stations = np.asarray(table.stations, dtype=float)
+    verts, faces = _lofted_table_mesh(rings, stations, subdivisions)
+    tri = verts[np.asarray(faces, dtype=int)]
+    n_layers = (stations.size - 1) * subdivisions + 1
+    m_pts = verts.shape[0] - 2
+    if m_pts % n_layers:
+        raise SpecValidationError(
+            "loft mesh", verts.shape[0],
+            "whole ring layers plus the two cap centres",
+            "the lofted mesh layout does not match its own ring "
+            "count - refusing beats sectioning a scrambled mesh.")
+    m_pts //= n_layers
+    sub_x = verts[::m_pts][:n_layers, 0].copy()
+    sub_rings = [verts[s * m_pts:(s + 1) * m_pts, 1:]
+                 for s in range(n_layers)]
+    return tri, sub_rings, sub_x
+
+
 def compartment_volumes(
     table: OffsetsTable,
     arrangement: Arrangement,
@@ -483,24 +508,7 @@ def compartment_volumes(
                 "closure height would have its top silently shorn "
                 "off - refusing beats under-reporting capacity.")
 
-    rings = _refined_rings(table, depth)
-    verts, faces = _lofted_table_mesh(rings, stations, subdivisions)
-    tri = verts[np.asarray(faces, dtype=int)]
-    # path A section-reads the SAME loft: the mesh vertices are laid
-    # out in whole ring layers (the two cap centres trail at the end),
-    # so layer s IS the loft's section at that layer's x
-    n_layers = (stations.size - 1) * subdivisions + 1
-    m_pts = verts.shape[0] - 2
-    if m_pts % n_layers:
-        raise SpecValidationError(
-            "loft mesh", verts.shape[0],
-            "whole ring layers plus the two cap centres",
-            "the lofted mesh layout does not match its own ring "
-            "count - refusing beats sectioning a scrambled mesh.")
-    m_pts //= n_layers
-    sub_x = verts[::m_pts][:n_layers, 0].copy()
-    sub_rings = [verts[s * m_pts:(s + 1) * m_pts, 1:]
-                 for s in range(n_layers)]
+    tri, sub_rings, sub_x = _loft_layers(table, depth, subdivisions)
 
     built: list[CompartmentVolume] = []
     for comp in arrangement.compartments:
