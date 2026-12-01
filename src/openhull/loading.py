@@ -545,8 +545,8 @@ def load_condition(
 
     attitude = b2_balance(
         table, displacement_t=w_total, lcg_m=lcg_total, tcg_m=tcg_total,
-        depth_m=depth, density=sea_density, heel_band_deg=heel_band_deg,
-        max_iterations=max_iterations)
+        kg_m=vcg_total, depth_m=depth, density=sea_density,
+        heel_band_deg=heel_band_deg, max_iterations=max_iterations)
     if attitude.draft_mid_m > top_wl:
         raise SpecValidationError(
             "balanced draft", attitude.draft_mid_m,

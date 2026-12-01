@@ -8,17 +8,37 @@ heel enters the equilibrium, so a declared transverse centre of gravity
 (TCG) heels the ship until the buoyancy centre sits under the weight.
 
 The unknowns are (T_mid, trim, heel); the residual triple is the
-declared balance:
+declared balance, Eq.(3-2) of Ship Theory vol. 1 (book p. 23-24):
 
-    r0 = (rho*V - W)/W          buoyancy equals weight
-    r1 = (x_B - LCG)/Lpp        longitudinal centres coincide
-    r2 = (y_B - TCG)/B          transverse centres coincide
+    r0 = (rho*V - W)/W            buoyancy equals weight
+    r1 = (x_B - LCG)/Lpp          first-order trim balance (Eq. 3-25/3-26)
+    r2 = (y_B - TCG)/B - (KG - z_B) tan(heel)/B
+                                  the exact transverse Eq.(3-4):
+
+        y_B - y_G = (z_G - z_B) tan(phi),   y_G = TCG, z_G = KG
+
+AMENDED 2026-12-01 (review round): the first version of this module
+balanced y_B = TCG alone, dropping Eq.(3-2)'s ``(z_G - z_B) tan(phi)``
+right-hand side.  That is fatal at the heel angles this module exists
+to solve (they are not small): measured on the flat barge (TCG 0.3 m,
+KG 2.5 m) the old balance put the 'equilibrium' at 7.04 deg
+(= atan(TCG/BM)) while the damage GZ curve's own zero sat at 15.08 deg
+- the reported attitude still carried a -0.170 m capsizing arm, and
+every damage criterion measured from it was offset.  The book's own
+weight-shift formula tan(phi) = p*y/(Delta*GM) (book p. 62-66) fails
+under the old convention for the same reason (it would give BM).
+The trim residual keeps the classical first-order form: there
+(z_G - z_B) tan(trim) is O(theta) with theta ~ 1e-3 rad (a millimetre
+to a centimetre), which is why Eq. 3-25/3-26 and the whole v1 chain
+balance x_B = LCG; the transverse term is O(1) at large heel and
+cannot be dropped.  ``kg_m`` is therefore a required argument (the
+solved attitude depends on it).
 
 Sign conventions (declared, AGENTS.md section 1 frame): y positive to
 STARBOARD, TCG positive to starboard, heel positive = starboard DOWN
 (the waterline plane rises with +y: z = T_mid + (x-x_mid)*tan(trim)
-+ y*tan(heel)).  A positive TCG therefore heels the ship to starboard
-until y_B = TCG; the solver's returned heel carries that sign.
++ y*tan(heel)).  A positive TCG therefore heels the ship to starboard;
+the solver's returned heel carries that sign.
 
 Two independent paths (the declared discipline):
 
@@ -116,6 +136,7 @@ class B2Position:
     displacement_t: float
     lcg_m: float
     tcg_m: float
+    kg_m: float
     density: float
     draft_mid_m: float
     trim_deg: float
@@ -140,6 +161,7 @@ class B2Position:
             "displacement_t": float(self.displacement_t),
             "lcg_m": float(self.lcg_m),
             "tcg_m": float(self.tcg_m),
+            "kg_m": float(self.kg_m),
             "density": float(self.density),
             "draft_mid_m": float(self.draft_mid_m),
             "trim_deg": float(self.trim_deg),
@@ -238,6 +260,7 @@ def b2_balance(
     displacement_t: float,
     lcg_m: float,
     tcg_m: float,
+    kg_m: float,
     depth_m: float,
     density: float = 1.025,
     heel_band_deg: float = 30.0,
@@ -255,6 +278,11 @@ def b2_balance(
         displacement_t: total weight W, t.
         lcg_m: longitudinal centre of gravity from the AP, m.
         tcg_m: transverse centre of gravity, m, POSITIVE TO STARBOARD.
+        kg_m: vertical centre of gravity (KG) from the keel, m.  The
+            transverse balance is Eq.(3-2)/3-4 in full:
+            ``y_B - TCG = (KG - z_B) tan(heel)`` — at a heeled attitude
+            the buoyancy centre must sit off the centreline by the
+            gravity couple's lever, not merely under the weight's y.
         depth_m: moulded depth — the wall-sided deck-closure height the
             rings extend to above the top tabulated waterline (the same
             declared approximation gz_curve makes).
@@ -303,6 +331,12 @@ def b2_balance(
             "the transverse centre of gravity lies outside the moulded "
             "beam; the ship cannot heel far enough to put the buoyancy "
             "centre under it.")
+    if not math.isfinite(kg_m) or kg_m <= 0.0:
+        raise SpecValidationError(
+            "kg_m", kg_m, "finite KG > 0 (m above the keel)",
+            "the transverse Eq.(3-4) balance needs the vertical centre "
+            "of gravity; a non-positive KG puts the weight below the "
+            "keel, which this geometry cannot express.")
     top_wl = float(np.max(table.waterlines))
     if not math.isfinite(depth_m) or depth_m < top_wl:
         raise SpecValidationError(
@@ -330,13 +364,16 @@ def b2_balance(
     heel_deg = 0.0
 
     def residuals(t_mid_: float, trim_: float, heel_: float):
-        volume, xb, yb, _zb = _buoyancy_heel_trim(
+        volume, xb, yb, zb = _buoyancy_heel_trim(
             rings, xs, x_mid, t_mid_, trim_, heel_)
         rho_v = density * volume
+        # the transverse residual is Eq.(3-4) in full (see docstring):
+        # y_B - TCG = (KG - z_B) tan(heel)
+        t_heel = math.tan(math.radians(heel_))
         return (
             (rho_v - displacement_t) / displacement_t,
             (xb - lcg_m) / lpp,
-            (yb - tcg_m) / beam,
+            ((yb - tcg_m) - (kg_m - zb) * t_heel) / beam,
             volume, xb, yb,
         )
 
@@ -408,7 +445,7 @@ def b2_balance(
             "beyond it the wall-sided deck closure stops being the "
             "declared approximation this solver makes.")
 
-    volume, xb, yb, _zb = _buoyancy_heel_trim(
+    volume, xb, yb, zb = _buoyancy_heel_trim(
         rings, xs, x_mid, t_mid, trim_deg, heel_deg)
 
     # ---- path B: the AUTHORITATIVE table lofted into a closed mesh,
@@ -443,6 +480,7 @@ def b2_balance(
         displacement_t=float(displacement_t),
         lcg_m=float(lcg_m),
         tcg_m=float(tcg_m),
+        kg_m=float(kg_m),
         density=float(density),
         draft_mid_m=float(t_mid),
         trim_deg=float(trim_deg),
@@ -452,7 +490,7 @@ def b2_balance(
         volume_m3=float(volume),
         xb_m=float(xb),
         yb_m=float(yb),
-        zb_m=float(_zb),
+        zb_m=float(zb),
         r_volume=float(r[0]),
         r_lcg=float(r[1]),
         r_tcg=float(r[2]),
@@ -648,6 +686,38 @@ def kn_table(
     )
 
 
+def loft_ring_at(
+    rings: list, stations: np.ndarray, x: float,
+) -> np.ndarray:
+    """The declared loft's section ring at an arbitrary x (m) - the
+    same Catmull-Rom through the station rings the lofted mesh is
+    built from, exact AT the stations.  Returns the (M, 2) array of
+    (y, z)."""
+    ring_arrs = [np.asarray(r, dtype=float) for r in rings]
+    m_pts = ring_arrs[0].shape[0]
+    if any(r.shape[0] != m_pts for r in ring_arrs):
+        raise SpecValidationError(
+            "section rings", [r.shape[0] for r in ring_arrs],
+            "one consistent ring length",
+            "the wall-sided rings must all carry the same node count; "
+            "a mismatch means the depth/rows differed per station.")
+    n_sta = len(ring_arrs)
+    i = int(np.clip(
+        np.searchsorted(stations, x, side="right") - 1, 0, n_sta - 2))
+    frac = (x - float(stations[i])) / (float(stations[i + 1])
+                                       - float(stations[i]))
+    p0 = ring_arrs[max(i - 1, 0)]
+    p1 = ring_arrs[i]
+    p2 = ring_arrs[min(i + 1, n_sta - 1)]
+    p3 = ring_arrs[min(i + 2, n_sta - 1)]
+    t2 = frac * frac
+    t3 = t2 * frac
+    return 0.5 * ((2.0 * p1)
+                  + (-p0 + p2) * frac
+                  + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+                  + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3)
+
+
 def _lofted_table_mesh(rings: list, stations: np.ndarray,
                        subdivisions: int,
                        ) -> tuple[np.ndarray, list]:
@@ -664,7 +734,7 @@ def _lofted_table_mesh(rings: list, stations: np.ndarray,
     ring (stem, outward +x); the global orientation flip inside
     ``_clip_volume`` makes the pre-orientation conventions forgiving.
     """
-    ring_arrs = [np.asarray(r, dtype=float) for r in rings]   # (M, 2)
+    ring_arrs = [np.asarray(r, dtype=float) for r in rings]
     m_pts = ring_arrs[0].shape[0]
     if any(r.shape[0] != m_pts for r in ring_arrs):
         raise SpecValidationError(
@@ -672,27 +742,14 @@ def _lofted_table_mesh(rings: list, stations: np.ndarray,
             "one consistent ring length",
             "the wall-sided rings must all carry the same node count; "
             "a mismatch means the depth/rows differed per station.")
-    n_sta = len(ring_arrs)
-
-    def catmull_rom(idx: int, frac: float) -> np.ndarray:
-        """Catmull-Rom through the station rings (ends clamped)."""
-        p0 = ring_arrs[max(idx - 1, 0)]
-        p1 = ring_arrs[idx]
-        p2 = ring_arrs[min(idx + 1, n_sta - 1)]
-        p3 = ring_arrs[min(idx + 2, n_sta - 1)]
-        t2 = frac * frac
-        t3 = t2 * frac
-        return 0.5 * ((2.0 * p1)
-                      + (-p0 + p2) * frac
-                      + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
-                      + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3)
 
     verts: list = []
     for i in range(stations.size - 1):
         x0, x1 = float(stations[i]), float(stations[i + 1])
         for j in range(subdivisions):
             frac = j / subdivisions
-            ring = catmull_rom(i, frac)
+            ring = loft_ring_at(ring_arrs, stations,
+                                x0 + (x1 - x0) * frac)
             for (yy, zz) in ring:
                 verts.append((x0 + (x1 - x0) * frac, yy, zz))
     last_x = float(stations[-1])

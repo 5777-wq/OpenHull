@@ -87,9 +87,15 @@ def test_k3_barge_closed_form_matches_the_b2_solve(barge):
     meet on the same numbers)."""
     from openhull.b2 import b2_balance
 
-    tcg = 0.35 * 128.0 / 3.0 / 24.0
+    # the tcg that makes t = 0.35 the Eq.(3-4) equilibrium at KG 2.5
+    # (the same inversion b1 uses; under the old y_B = TCG convention
+    # that tcg put the equilibrium at 30.1 deg - outside the band)
+    t = 0.35
+    y_b = t * (128.0 / 3.0) / 24.0
+    z_b = 0.5 * (8.0 * 9.0 + (128.0 / 3.0) * t * t) / 24.0
+    tcg = y_b - (2.5 - z_b) * t
     res = b2_balance(barge, displacement_t=DENSITY_W, lcg_m=50.0,
-                     tcg_m=tcg, depth_m=10.0, pin_trim=True,
+                     tcg_m=tcg, kg_m=2.5, depth_m=10.0, pin_trim=True,
                      max_iterations=25)
     angle = res.heel_deg
     cos_p, sin_p = (math.cos(math.radians(angle)),

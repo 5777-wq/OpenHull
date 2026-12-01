@@ -2021,6 +2021,53 @@ def _run_hull_loading(args) -> int:
     return 0
 
 
+def _run_hull_damage(args) -> int:
+    """hull-damage: the deterministic damage case (lost buoyancy) on
+    top of a declared loading condition - damaged equilibrium, damage
+    GZ curve and the whitelisted criteria checks."""
+    from .damage import damage_report, parse_damage_spec
+    from .loading import condition_from_dict
+
+    if not args.condition:
+        raise SpecValidationError(
+            "--condition", None, "a condition YAML file",
+            "hull-damage runs on a LOADING condition (the ship as "
+            "loaded when she grounds); pass the light condition "
+            "file.")
+    ws = Workspace.load(args.workspace)
+    snap = ws.hull(args.hull_id)
+    table = ws.table(args.hull_id)
+    arrangement = _resolve_arrangement(args, snap, table)
+    condition = condition_from_dict(
+        _load_condition_yaml(Path(args.condition)))
+    damages = parse_damage_spec(args.damage)
+    extra: dict = {}
+    if args.angles:
+        extra["gz_angles_deg"] = tuple(
+            _float_list(args.angles, "--angles"))
+    rep = damage_report(
+        table, arrangement, condition, damages, depth_m=args.depth,
+        sounding_levels=args.levels, crosscheck_columns=args.columns,
+        **extra)
+    payload = rep.to_dict()
+    payload.update({
+        "ok": True,
+        "hull_id": args.hull_id,
+        "hull": {"lpp_m": snap.lpp_m, "beam_m": snap.beam_m,
+                 "draft_m": snap.draft_m},
+        "method": "deterministic lost buoyancy (fixed displacement), "
+                  "free-flooding compartments",
+        "mode": "engineering",
+        "note": _WORKSPACE_NOTE + "; probabilistic SOLAS 2009 is out "
+                "of scope (Stage 3 plan); the down-flooding angle is "
+                "not modelled - the residual area runs to the "
+                "vanishing angle; the margin-line criterion is "
+                "reported as the residual freeboard to the deck line",
+    })
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0
+
+
 def _parse_span(spec: str, name: str) -> tuple[float, float]:
     """A ``lo:hi`` panel window in metres (A轮 hull-unfold)."""
     parts = str(spec).split(":")
@@ -2548,6 +2595,53 @@ def main(argv: list[str] | None = None) -> int:
     hull_loading.add_argument(
         "--workspace", default=".openhull_workspace.json")
 
+    hull_damage = sub.add_parser(
+        "hull-damage",
+        help="deterministic damage stability (lost buoyancy) on a "
+             "declared loading condition: damaged equilibrium, "
+             "damage GZ curve and the criteria checks (Stage 3.5)",
+    )
+    hull_damage.add_argument("hull_id", help="handle from hull-register")
+    hull_damage.add_argument(
+        "--condition", required=True, metavar="YAML_PATH",
+        help="light condition file (the loading the ship is in when "
+             "she grounds; same form as hull-loading's)")
+    hull_damage.add_argument(
+        "--damage", required=True, metavar="NAME[=mu][@S],...",
+        help="comma-separated damaged compartments: Name, Name=mu "
+             "(Table 6-1 kind value by default), @S = the starboard "
+             "slice alone (wing boxes y0>0 only; default @PS the "
+             "mirrored pair)")
+    hull_damage.add_argument(
+        "--compartments", default=None, metavar="YAML_PATH",
+        help="light compartment file declaring the compartments "
+             "(same fields as the task book arrangement block); "
+             "omitted -> the default bulk-carrier scheme")
+    hull_damage.add_argument(
+        "--taskbook", default=None, metavar="YAML_PATH",
+        help="full task book: its optional arrangement block declares "
+             "the compartments instead")
+    hull_damage.add_argument(
+        "--angles", default=None, metavar="A1,A2,...",
+        help="damage GZ curve angles in deg, ABSOLUTE heel from "
+             "upright (default 2,5,10,15,20,25,30,35,40,45 - the 45 "
+             "deg wall-sided cap; the criteria windows are measured "
+             "FROM the damaged equilibrium, so the grid must reach "
+             "15 deg past it)")
+    hull_damage.add_argument(
+        "--depth", type=float, default=None, metavar="MOULDED_DEPTH_M",
+        help="wall-sided closure height in m (default: the deepest "
+             "height any compartment reaches)")
+    hull_damage.add_argument(
+        "--levels", type=int, default=21,
+        help="capacity-grid rows for the intact condition's fill -> "
+             "level inversion (default 21)")
+    hull_damage.add_argument(
+        "--columns", type=int, default=24,
+        help="cross-check ray columns per axis (default 24)")
+    hull_damage.add_argument(
+        "--workspace", default=".openhull_workspace.json")
+
     gui = sub.add_parser(
         "gui",
         help="launch the local offline 3D workbench (Stage 1; "
@@ -2629,6 +2723,8 @@ def main(argv: list[str] | None = None) -> int:
             return _run_hull_compartments(args)
         elif args.command == "hull-loading":
             return _run_hull_loading(args)
+        elif args.command == "hull-damage":
+            return _run_hull_damage(args)
         elif args.command == "gui":
             return _run_gui(args)
     except SpecValidationError as error:

@@ -364,6 +364,56 @@ no page numbers from memory).
   B/d = 3.3 row; the A.562 original carries 3.3 → 0.84 and the
   implementation follows A.562.
 
+**Damage stability (deterministic, Stage 3.5; amended 2026-12-01,
+pages verified before implementation per the standing rule)**
+- Sheng Zhenbang & Liu Yingzhong (eds.), *Ship Theory*, vol. 1, 2nd
+  ed., ch. 6 (damage stability / unsinkability):
+  - Table 6-1 volume permeabilities (book p.127, visually verified
+    against the rendered scan, PDF p.140, 2026-12-01; the table cites
+    China's statutory rules 《船舶与海上设施法定检验技术规则》):
+    accommodation spaces 0.95; machinery spaces 0.85; cargo, coal or
+    stores spaces 0.60; liquid-loading spaces 0 or 0.95 (whichever
+    leads to the more severe consequence).
+  - The deterministic damage criteria (book p.138, visually verified
+    against the rendered scan, PDF p.151, 2026-12-01; the statutory
+    rules' requirements for an international-voyage single-hull
+    passenger ship, final stage, asymmetric flooding assumed
+    counter-balanced): (1) initial GM by the LOST-BUOYANCY (fixed
+    displacement) method >= 0.05 m; (2) one-compartment heel
+    <= 7 deg, two-or-more-adjacent-compartments heel <= 12 deg;
+    (3) the final damage waterline never above the margin line;
+    (4) positive residual GZ >= 0.10 m with a minimum 15 deg range
+    beyond the equilibrium angle; (5) area under the positive
+    residual GZ curve from the equilibrium angle to the down-flooding
+    or vanishing angle (lesser) >= 0.015 m-rad.  IMPLEMENTED in v1:
+    (1), (2), (4), (5); (3) declared out - the checker reports the
+    residual freeboard to the deck line instead of building the
+    margin-line curve.  The 20 deg intermediate-stage heel limit
+    (statutory, book p.140 area) applies to the un-balanced transient
+    and is declared out with instantaneous flooding to the final
+    equilibrium.  The passenger GM formula set (Eq. 6-3/6-4, book
+    p.140, verified) needs the passenger counts N1/N2 and the
+    effective damage freeboard F1 - passenger-specific, NOT
+    implemented.  The probabilistic SOLAS 2009 s-factor method is
+    explicitly out of scope (the Stage 3 plan declaration).
+  - The damaged equilibrium is Eq.(3-2)/(3-4) IN FULL: the free-flood
+    re-balance solves `y_B - y_G = (z_G - z_B) tan(phi)` on the
+    EFFECTIVE buoyancy centre (book p.23-24; restated for damage as
+    F3 in ch. 6-3, book p.133 per the OCR table of contents).  AMENDED
+    2026-12-01: B2's first
+    version balanced `y_B = TCG` alone, which on the flat barge put
+    the "equilibrium" at atan(TCG/BM) = 7.04 deg while the module's
+    own GZ curve crossed zero at 15.08 deg (a -0.170 m arm left
+    unaccounted).  Consequence, now a declared property: the reported
+    damage equilibrium IS the zero of its own residual GZ curve, and
+    the residual arms are reported RESTORING-POSITIVE along the
+    injury side (a port-heeled case's world-frame arm is negative at
+    its restoring side; the reported arm multiplies by -1).
+    The residual-range figure is flagged
+    `range_truncated_at_grid_edge` when the curve is still positive
+    at the last computed angle - a grid edge is not a down-flooding
+    angle.
+
 **Propulsion factors (wake, thrust deduction, rotative efficiency)**
 - Ship Theory vol. 2 (Sheng Zhenbang & Liu Yingzhong), section 5-2/5-3
   (book pages 58-61) — the Holtrop correlation as transcribed:
