@@ -165,7 +165,11 @@ function clearError() {
 }
 
 /* ------------------------------------------------------------------ */
-/* 3D viewport (Three.js, ship coordinate frame: x fwd, y port, z up) */
+/* 3D viewport (Three.js, ship coordinate frame: x fwd, y STARBOARD, z up).
+   The transverse sign matches the backend's declared frame (b2.py:38-40:
+   STARBOARD, TCG positive to starboard, heel positive = starboard DOWN).
+   The previous header said "y port", which contradicted the backend and
+   is what let the heel rotation land backwards. */
 let renderer3d, scene3d, camera3d, keyLight3d, fillLight3d, rimLight3d;
 const orbitTarget = { yaw: -0.78, pitch: 0.28, dist: 100, cx: 0, cy: 0, cz: 0 };
 const orbitCur = { yaw: -0.78, pitch: 0.28, dist: 100, cx: 0, cy: 0, cz: 0 };
@@ -1011,12 +1015,31 @@ function showWater(draftM, trimDeg, heelDeg) {
 
 function applyHeel(heelDeg) {
   const a = ((heelDeg || 0) * Math.PI) / 180;
-  // three convention: the ship's x runs along the page-x, y is
-  // transverse, z up.  Rotating +a about x sinks the +y (starboard)
-  // side for a positive heel, matching the declared sign.
-  for (const obj of [state.hullGroup, state.hullWire, state.compGroup]) {
+  // SIGN, verified against the backend rather than assumed.
+  //
+  // The backend's declared frame (b2.py): +y is STARBOARD and a POSITIVE
+  // heel puts the STARBOARD side DOWN (the waterline rises with +y:
+  // z = T + y·tan(heel)).  Measured: at heel = +20 deg the attitude call
+  // returns tcb_m = +1.98, i.e. the buoyant centre moves to +y - the side
+  // that sank.
+  //
+  // three.js rotates about +x by a right-handed rule:
+  //   y' =  y·cos a − z·sin a
+  //   z' =  y·sin a + z·cos a
+  // so a POSITIVE rotation.x LIFTS the +y side (measured in the live view:
+  // the +y deck edge rose to z = 20.9 while the −y edge fell to 10.1).
+  // That is the opposite of the backend, so the angle is NEGATED here.  The
+  // previous version used `+a` and the ship visibly heeled the wrong way
+  // while the TCB readout said otherwise.
+  //
+  // The surface 型线 (lines3dGroup) is a separate top-level group built in
+  // its own ship frame, so it must turn with the hull or it hangs in the
+  // upright position (found in the review).
+  const aThree = -a;
+  for (const obj of [state.hullGroup, state.hullWire, state.compGroup,
+                     state.lines3dGroup]) {
     if (!obj) continue;
-    obj.rotation.x = a;
+    obj.rotation.x = aThree;
   }
 }
 

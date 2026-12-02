@@ -198,7 +198,11 @@ def _gui_arrangement(query: dict, snapshot, table):
     )
 
     top_wl = float(np.max(table.waterlines))
-    path = (query.get("compartments") or [""])[0]
+    # _query() already flattens each parameter to a single STRING
+    # (parse_qs yields lists; _query takes [0]).  Taking [0] again here
+    # silently kept only the first CHARACTER of a real path, so
+    # ?compartments=D:\dir\comp.yaml tried to open a file called "D".
+    path = query.get("compartments") or ""
     if path:
         text = Path(path).expanduser().read_text(encoding="utf-8")
         import yaml  # local import: the GUI may run without the extra

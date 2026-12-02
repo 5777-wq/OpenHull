@@ -363,7 +363,11 @@ def test_tool_hull_strength_returns_the_girder_and_verdicts(tmp_path):
     assert res["rule_wave"]["route"] == "rule_iacs_ccs"
     assert len(res["still_water"]["stations_x_m"]) == 21
     assert len(res["still_water"]["shear_kn"]) == 21
-    assert len(res["strength"]["checks"]) == 2
+    assert len(res["strength"]["checks"]) == 4
+    items = {c["item"] for c in res["strength"]["checks"]}
+    assert items == {
+        "deck_hogging_stress", "deck_sagging_stress",
+        "keel_hogging_stress", "keel_sagging_stress"}, items
     assert res["strength"]["overall"] in ("PASS", "FAIL")
 
 

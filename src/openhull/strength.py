@@ -489,12 +489,21 @@ def still_water_girder(
     lpp = float(table.stations[-1])
     xs, w = _trapezoid_weight_curve(
         lpp, total_weight_kn, xg_from_midship_m, thin_form=thin_form)
-    # resample the idealised weight onto the hull's station grid so
-    # both curves share ONE abscissa (the declared comparison)
+    # The buoyancy curve is evaluated at the TABLE's own stations first.
     xs_hull = np.asarray(table.stations, dtype=float)
-    w_hull = np.interp(xs_hull, xs, w)
-    _bx, b = _buoyancy_curve(table, draft_aft_m, draft_fore_m, density)
-    dx = float(xs_hull[1] - xs_hull[0])
+    _bx, b_hull = _buoyancy_curve(table, draft_aft_m, draft_fore_m, density)
+    # THEN resample weight, buoyancy and the abscissa onto the REQUESTED
+    # station count.  The `stations` argument used to be validated and then
+    # ignored: the girder always ran on the table's grid, and it took
+    # dx = xs[1] - xs[0], silently assuming the table's stations were
+    # equal-spaced.  Resampling to an explicit UNIFORM grid of `stations`
+    # points makes the argument real AND removes the equal-spacing
+    # assumption (a non-uniform or even-count table no longer distorts the
+    # integrals).
+    xs_t = np.linspace(0.0, lpp, stations)
+    w_hull = np.interp(xs_t, xs, w)
+    b = np.interp(xs_t, xs_hull, b_hull)
+    dx = float(xs_t[1] - xs_t[0])
     total_b = float(simpson(b, dx))
     # the EXACT weight totals (piecewise-linear closed form): the grid
     # sum above carries the Simpson residual on the kinked trapezoid,
@@ -519,11 +528,11 @@ def still_water_girder(
     moment_close = abs(float(m[-1])) / m_max if m_max > 0 else 0.0
     # linear closure correction (the book's per-station fix): remove
     # the residual end shear / moment across the length
-    i_frac = xs_hull / lpp
+    i_frac = xs_t / lpp
     n_corr = n - i_frac * float(n[-1])
     m_corr = m - i_frac * float(m[-1])
     return StillWaterResult(
-        stations_x_m=tuple(float(v) for v in xs_hull),
+        stations_x_m=tuple(float(v) for v in xs_t),
         weight_kn_m=tuple(float(v) for v in w_hull),
         buoyancy_kn_m=tuple(float(v) for v in b),
         load_kn_m=tuple(float(v) for v in q),
@@ -637,21 +646,60 @@ def girder_strength_report(
     # governing total moment per the book's hog/sag envelopes
     m_hog = ms_max + mw_hog
     m_sag = ms_min - mw_sag
-    sigma_deck = max(m_hog, 0.0) / section_modulus_deck_m3 * 1e-3
-    sigma_keel = abs(min(m_sag, 0.0)) / section_modulus_keel_m3 * 1e-3
+    # Four cases, not two.  A bending moment puts BOTH the deck and the keel
+    # into stress, and the two vertical bending conditions put the SAME
+    # member into opposite senses:
+    #   hogging (deck up):  deck in COMPRESSION*, keel in TENSION
+    #   sagging (deck down): deck in TENSION, keel in COMPRESSION
+    # (*convention below: the magnitude is what the modulus admits either
+    # way; the sign only fixes which member carries it.)
+    #
+    # The previous version computed sigma_deck from the HOGGING moment only
+    # and sigma_keel from the SAGGING moment only, so a sagging-dominated
+    # ship was checked for its deck stress against a near-zero hogging
+    # number and reported PASS.  Measured on the review's case (still-water
+    # sagging 129 362 kN·m, deck modulus 0.60, keel 1.20): the report said
+    # deck 0.00 / PASS while the true deck compressive stress in sagging was
+    # 215.60 N/mm2 against a 175 allowable - a 23 % overshoot passed.
+    #
+    # Each member is now checked against the WORST of the two conditions,
+    # and all four cases are reported so nothing is hidden.
+    m_hog_pos = max(m_hog, 0.0)
+    m_sag_mag = abs(min(m_sag, 0.0))
+    deck_hog = m_hog_pos / section_modulus_deck_m3 * 1e-3
+    deck_sag = m_sag_mag / section_modulus_deck_m3 * 1e-3
+    keel_hog = m_hog_pos / section_modulus_keel_m3 * 1e-3
+    keel_sag = m_sag_mag / section_modulus_keel_m3 * 1e-3
+    # governing (envelope) stress per member: the larger of its two cases
+    sigma_deck = max(deck_hog, deck_sag)
+    sigma_keel = max(keel_hog, keel_sag)
     allow_mid = _allowable_stress(L, 0.5 * L, material_k)
     checks = [
         StrengthCheck(
             item="deck_hogging_stress",
             required={"allowable_n_mm2": allow_mid},
-            measured={"stress_n_mm2": sigma_deck},
-            verdict="PASS" if sigma_deck <= allow_mid else "FAIL",
+            measured={"stress_n_mm2": deck_hog},
+            verdict="PASS" if deck_hog <= allow_mid else "FAIL",
             note="midship hogging: still-water max + rule wave hogging"),
+        StrengthCheck(
+            item="deck_sagging_stress",
+            required={"allowable_n_mm2": allow_mid},
+            measured={"stress_n_mm2": deck_sag},
+            verdict="PASS" if deck_sag <= allow_mid else "FAIL",
+            note="midship sagging: deck compression, |still-water min "
+                 "− rule wave sagging|"),
+        StrengthCheck(
+            item="keel_hogging_stress",
+            required={"allowable_n_mm2": allow_mid},
+            measured={"stress_n_mm2": keel_hog},
+            verdict="PASS" if keel_hog <= allow_mid else "FAIL",
+            note="midship hogging: keel compression, still-water max "
+                 "+ rule wave hogging"),
         StrengthCheck(
             item="keel_sagging_stress",
             required={"allowable_n_mm2": allow_mid},
-            measured={"stress_n_mm2": sigma_keel},
-            verdict="PASS" if sigma_keel <= allow_mid else "FAIL",
+            measured={"stress_n_mm2": keel_sag},
+            verdict="PASS" if keel_sag <= allow_mid else "FAIL",
             note="midship sagging: still-water min − rule wave sagging"),
     ]
     return {
@@ -666,8 +714,15 @@ def girder_strength_report(
             "total_sagging": float(m_sag),
         },
         "stresses_n_mm2": {
+            # the GOVERNING (envelope) stress per member, retained for
+            # callers that want one number; the four individual cases are
+            # in `checks`
             "deck": float(sigma_deck),
             "keel": float(sigma_keel),
+            "deck_hogging": float(deck_hog),
+            "deck_sagging": float(deck_sag),
+            "keel_hogging": float(keel_hog),
+            "keel_sagging": float(keel_sag),
         },
         "checks": [c.to_dict() for c in checks],
         "overall": ("PASS" if all(c.verdict == "PASS" for c in checks)

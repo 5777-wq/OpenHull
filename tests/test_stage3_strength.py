@@ -368,7 +368,11 @@ def test_s8_cli_hull_strength_subprocess(tmp_path):
     assert doc["still_water"]["weight_residual_rel"] < 1e-6
     assert doc["rule_wave"]["route"] == "rule_iacs_ccs"
     assert doc["rule_wave"]["mw_hogging_kn_m"] > 0.0
-    assert len(doc["strength"]["checks"]) == 2
+    assert len(doc["strength"]["checks"]) == 4
+    items = {c["item"] for c in doc["strength"]["checks"]}
+    assert items == {
+        "deck_hogging_stress", "deck_sagging_stress",
+        "keel_hogging_stress", "keel_sagging_stress"}, items
     assert doc["strength"]["overall"] in ("PASS", "FAIL")
     # the gate: a failing condition is reported, not refused
     assert doc["strength"]["allowable_basis"].startswith("CCS/IACS")
@@ -411,3 +415,104 @@ def test_s9_series60_closure_requires_matched_weight():
         draft_fore_m=10.0, xg_from_midship_m=xg_mid)
     assert light.weight_residual_rel > 0.02
     assert light.shear_closure_rel > 0.2
+
+
+# ---------------------------------------------------------------------------
+# s10 - the four-way stress envelope (review find: sagging deck was missed)
+# ---------------------------------------------------------------------------
+
+
+def test_s10_sagging_deck_stress_is_not_missed(barge):
+    """A sagging-dominated ship must fail on the DECK, not pass.
+
+    The old code computed the deck stress from the hogging moment only
+    and the keel stress from the sagging moment only.  On the review's
+    case (still-water sagging 129 362 kN·m, deck modulus 0.60, keel
+    1.20) it reported deck 0.00 / PASS while the true deck compressive
+    stress in sagging was 215.60 N/mm2 against a 175 allowable - a 23 %
+    overshoot passed.  Checked here by feeding a synthetic still-water
+    result whose only moment is sagging."""
+    from openhull.strength import StillWaterResult, RuleWaveResult
+
+    xs = tuple(float(v) for v in barge.stations)
+    n = len(xs)
+    zero = (0.0,) * n
+    sw = StillWaterResult(
+        stations_x_m=xs, weight_kn_m=zero, buoyancy_kn_m=zero,
+        load_kn_m=zero, shear_kn=zero, moment_kn_m=zero,
+        total_weight_kn=0.0, total_buoyancy_kn=0.0,
+        weight_residual_rel=0.0, weight_moment_kn_m=0.0,
+        shear_closure_rel=0.0, moment_closure_rel=0.0, max_shear_kn=0.0,
+        max_moment_kn_m=0.0,                 # no still-water hogging
+        min_moment_kn_m=-129362.0,           # still-water SAGGING only
+        method="synthetic")
+    rw = RuleWaveResult(
+        lpp_m=100.0, beam_m=8.0, cb_declared=0.8, cb_used=0.8,
+        c_coefficient=0.0, f_position=0.5, m_factor=0.0,
+        f1_factor=0.0, f2_factor=0.0, mw_hogging_kn_m=0.0,
+        mw_sagging_kn_m=0.0, fw_positive_kn=0.0, fw_negative_kn=0.0)
+    rep = girder_strength_report(
+        barge, still_water=sw, rule_wave=rw,
+        section_modulus_deck_m3=0.60, section_modulus_keel_m3=1.20)
+
+    by_item = {c["item"]: c for c in rep["checks"]}
+    # the deck's sagging stress is the real 215.60, and it FAILS
+    assert by_item["deck_sagging_stress"]["measured"]["stress_n_mm2"] \
+        == pytest.approx(129362.0 / 0.60 * 1e-3, rel=1e-9)
+    assert by_item["deck_sagging_stress"]["verdict"] == "FAIL"
+    # the deck's hogging stress is zero (no hogging moment), and passes
+    assert by_item["deck_hogging_stress"]["measured"]["stress_n_mm2"] \
+        == pytest.approx(0.0)
+    # the governing deck figure is the sagging one, NOT the old 0.00
+    assert rep["stresses_n_mm2"]["deck"] \
+        == pytest.approx(215.60, abs=1e-2)
+    # and the overall verdict is FAIL, not the old PASS
+    assert rep["overall"] == "FAIL"
+
+
+def test_s10b_all_four_cases_are_reported(barge):
+    """Both members carry stress in BOTH bending conditions; all four
+    cases must appear so nothing is silently dropped."""
+    sw = _girder(barge)
+    rw = rule_wave_bending(100.0, 8.0, 0.85)
+    rep = girder_strength_report(
+        barge, still_water=sw, rule_wave=rw,
+        section_modulus_deck_m3=2.0, section_modulus_keel_m3=2.0)
+    items = {c["item"] for c in rep["checks"]}
+    assert items == {
+        "deck_hogging_stress", "deck_sagging_stress",
+        "keel_hogging_stress", "keel_sagging_stress"}
+    st = rep["stresses_n_mm2"]
+    for k in ("deck_hogging", "deck_sagging", "keel_hogging", "keel_sagging"):
+        assert k in st and st[k] >= 0.0
+    # the envelope equals the larger of the member's two cases
+    assert st["deck"] == pytest.approx(max(st["deck_hogging"], st["deck_sagging"]))
+    assert st["keel"] == pytest.approx(max(st["keel_hogging"], st["keel_sagging"]))
+
+
+# ---------------------------------------------------------------------------
+# s11 - the `stations` argument is honoured (was validated then ignored)
+# ---------------------------------------------------------------------------
+
+
+def test_s11_station_count_argument_is_effective(barge):
+    """`stations=N` must resample the girder onto N points.
+
+    It used to be validated for oddness and then ignored - the girder
+    always ran on the table's own grid.  Now the output grid length
+    follows the argument, and the result converges across refinements."""
+    W = DENSITY * G * 100.0 * 8.0 * 2.0
+    coarse = still_water_girder(
+        barge, total_weight_kn=W, draft_aft_m=2.0, draft_fore_m=2.0,
+        stations=21)
+    fine = still_water_girder(
+        barge, total_weight_kn=W, draft_aft_m=2.0, draft_fore_m=2.0,
+        stations=61)
+    assert len(coarse.stations_x_m) == 21
+    assert len(fine.stations_x_m) == 61
+    # the refined grid converges to the coarse one
+    assert fine.max_moment_kn_m == pytest.approx(
+        coarse.max_moment_kn_m, rel=1e-4)
+    # the uniform resample makes the abscissa genuinely uniform
+    d = np.diff(np.asarray(fine.stations_x_m))
+    assert np.allclose(d, d[0], rtol=1e-12)

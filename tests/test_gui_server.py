@@ -297,6 +297,41 @@ def test_g10_compartments_overlay_lists_declared_boxes(rig):
         assert b["kind"] in ("hold", "machinery", "tank", "peak", "void")
 
 
+def test_g10b_compartments_path_query_is_read_whole_not_first_char(rig):
+    """The `?compartments=<path>` override must read the WHOLE path.
+
+    `_query()` already flattens each parameter to a single string; a
+    second `[0]` in `_gui_arrangement` silently kept only the first
+    CHARACTER, so `?compartments=D:\\dir\\comp.yaml` tried to open a file
+    named "D" and the endpoint raised FileNotFoundError.  Drive the real
+    HTTP route with a genuine multi-character path and assert the boxes
+    come from that file (or an honest refusal), never a one-letter open.
+    """
+    import urllib.parse
+    from pathlib import Path
+
+    tmp = rig.ws_path.parent / "gui_comp_probe.yaml"
+    tmp.write_text(
+        "compartments:\n"
+        "  - name: probe_hold\n"
+        "    kind: hold\n"
+        "    x0_m: 20.0\n"
+        "    x1_m: 60.0\n"
+        "    y0_m: 0.0\n"
+        "    y1_m: 10.0\n"
+        "    z0_m: 0.0\n"
+        "    z1_m: 8.0\n",
+        encoding="utf-8")
+    url = (f"{rig.url}/api/hull/s60/compartments?compartments="
+           + urllib.parse.quote(str(tmp)))
+    doc = json.loads(_get(url))
+    assert doc["ok"] is True, doc
+    names = [b.get("name") for b in doc["compartments"]]
+    # the override really took effect: the default scheme has many
+    # boxes, this file declares exactly one
+    assert names == ["probe_hold"], names
+
+
 def test_g11_the_workbench_rotates_the_hull_not_just_the_water():
     """Stage 3.7 review-of-render find: the first version tilted the
     WATER by heel and never rotated the hull, so the ship looked
@@ -312,8 +347,18 @@ def test_g11_the_workbench_rotates_the_hull_not_just_the_water():
     js = src.read_text(encoding="utf-8")
     # the heel belongs to the SHIP, not the water plane
     assert "function applyHeel(" in js
-    for target in ("state.hullGroup", "state.hullWire", "state.compGroup"):
-        assert target in js.split("function applyHeel(")[1][:400], target
+    heel_fn = js.split("function applyHeel(", 1)[1].split("\n}", 1)[0]
+    for target in ("state.hullGroup", "state.hullWire", "state.compGroup",
+                   "state.lines3dGroup"):
+        assert target in heel_fn, f"{target} must turn with the hull"
+    # SIGN: the backend declares +y = starboard and a POSITIVE heel sinks
+    # starboard (b2.py:38-40).  three rotates +x lifting +y, so the angle
+    # MUST be negated or the ship heels the wrong way (the review found
+    # the render pointing the opposite way to the TCB readout).
+    assert "aThree = -a" in heel_fn, (
+        "the heel angle must be negated to match the backend's sign")
+    assert "state.lines3dGroup" in heel_fn, (
+        "the surface 型线 hangs in its own group and must heel too")
     # the water's own tilt must be trim-only (a level sea, a heeling
     # ship): slice the showWater body up to its closing brace
     body = js.split("function showWater(", 1)[1]
