@@ -327,35 +327,127 @@ def test_g11_the_workbench_rotates_the_hull_not_just_the_water():
 
 
 def test_g12_the_studio_lighting_actually_models_the_hull():
-    """Stage 3.7 lighting round: measured on the shipped build, 79 % of
-    the hull's pixels sat below luminance 25 against a 5-22 backdrop -
-    the ship read as a black cut-out with one thin specular ribbon.
-    A JS render rig cannot be pixel-tested from pytest, so this pins
-    the SOURCE decisions that fixed it:
+    """The hull's FORM comes from the environment map, and this test pins
+    that decision in the source.
 
-    * a broad softbox environment (the single narrow strip was the
-      cause: a large low-curvature hull needs wide sources);
-    * enough exposure that ACES does not crush the mid-tones;
-    * a dome ground term bright enough to light the downward-facing
-      bilge (the lower half measured 54 % dark against 29 % up top)."""
+    A ship's topsides are large and almost flat: every point on the side
+    shell shares nearly the same normal, so diffuse lights contribute one
+    CONSTANT and the surface cannot model itself.  What models it is the
+    env map - as the view slides along the hull the reflection vector
+    sweeps the environment, so the environment's luminance must vary
+    SMOOTHLY with elevation.  Discrete softbox panels give plateaus; a
+    continuous sky-to-water gradient gives the ramp.
+
+    This replaces an earlier version of this test that pinned a
+    five-softbox rig and `toneMappingExposure >= 1.7`.  Both came from a
+    measurement taken over the WHOLE frame, where ~70 % of the pixels are
+    dark backdrop and water - so the probe reported "79 % of pixels below
+    luminance 25" when the ship itself was actually over-exposed.  Measured
+    properly (exact hull mask, frozen camera, per view) the shipped build
+    had a hull median of 197/255 with 34 % of its pixels blown past 220 in
+    beam view.  The numbers below are the re-measured ones."""
     from pathlib import Path
 
     js = (Path(__file__).resolve().parent.parent / "src" / "openhull"
           / "gui_static" / "app.js").read_text(encoding="utf-8")
 
     env = js.split("function buildStudioEnv(", 1)[1].split("\n}", 1)[0]
-    # at least four soft sources, and none of them a hairline strip
-    assert env.count("new THREE.Mesh(") >= 4
+    # the environment must be a CONTINUOUS gradient, not a panel rack:
+    # a dome mesh with a multi-stop vertical gradient painted on it
+    assert "SphereGeometry(50" in env, "gradient dome missing"
+    assert "BackSide" in env, "the dome must be seen from inside"
+    stops = env.count("skyGrad.addColorStop(")
+    assert stops >= 4, f"need a real gradient, got {stops} stops"
+    # and NO narrow hairline strips (the original plastic look)
     for narrow in ("PlaneGeometry(34, 5)", "PlaneGeometry(30, 5)",
                    "PlaneGeometry(26, 6)"):
         assert narrow not in env, f"narrow strip returned: {narrow}"
-    # a big overhead key softbox
-    assert "PlaneGeometry(46, 26)" in env
 
     init = js.split("function init3d(", 1)[1].split("\n}", 1)[0]
-    exposure = float(init.split("toneMappingExposure = ")[1].split(";")[0])
-    assert exposure >= 1.7, exposure
-    # the hemisphere light's GROUND colour must carry real value
+    # Exposure is tuned on the HULL, not the frame.  At 2.05 the hull's
+    # topsides measured 197/255 with 34 % blown; at 1.15 the same mask
+    # measures 125/255 with 0 % blown.  Pin the range that keeps the
+    # topsides off the shoulder.
+    exposure = float(
+        init.split("toneMappingExposure = ")[1].split(";")[0])
+    assert 1.0 <= exposure <= 1.4, (
+        f"exposure {exposure} will blow the topsides; measured-good is "
+        f"1.15 (0 % clipped). Re-measure on the hull mask, not the frame.")
+    # the hemisphere GROUND term lights the downward-facing bilge; it must
+    # carry real value but must not wash the form out (0x808080 flattened
+    # the p10..p90 spread from 139 to 87)
     hemi = init.split("new THREE.HemisphereLight(")[1].split(")")[0]
-    ground_hex = int(hemi.split("0x")[2][:6], 16)
-    assert ground_hex >= 0x50, hex(ground_hex)
+    # "0xf2f2f2, 0x6e6e6e, 0.85" -> the ground is the SECOND colour
+    import re
+    colours = re.findall(r"0x([0-9a-fA-F]{6})", hemi)
+    assert len(colours) >= 2, hemi
+    ground_hex = int(colours[1], 16)
+    assert ground_hex >= 0x505050, hex(ground_hex)
+    assert ground_hex <= 0x787878, (
+        f"ground {hex(ground_hex)} is bright enough to flatten the hull; "
+        f"measured-good is 0x6e6e6e")
+    # the clearcoat must stay FLAT: 0.34/0.26 put a 234/255 specular
+    # hairline down an otherwise flat 110/255 topside (the plastic look)
+    cc = js.split("clearcoat: ", 1)[1].split(",")[0]
+    assert float(cc) <= 0.15, (
+        f"clearcoat {cc} is a hard specular coat; measured-good is 0.08")
+
+
+def test_g13_snapshot_export_uses_the_same_lighting_as_the_viewport():
+    """The offline single-file snapshot is a SEPARATE renderer written as a
+    template string, so it never inherited the viewport's lighting.  It
+    shipped with exposure 1.04 and two 5-high strip lights, which meant the
+    exported file opened as a black cut-out while the on-screen ship looked
+    correct - a divergence that is invisible unless you open the export.
+
+    Pin that the export carries the same three decisions as the viewport:
+    the gradient dome, the measured exposure, and the three-point rig."""
+    from pathlib import Path
+
+    js = (Path(__file__).resolve().parent.parent / "src" / "openhull"
+          / "gui_static" / "app.js").read_text(encoding="utf-8")
+
+    # the export template is the region after its own renderer construction
+    export = js.split('const renderer = new THREE.WebGLRenderer', 1)[1]
+    export = export.split("const posA = new THREE", 1)[0]
+
+    # same gradient dome, not the old two-strip studio
+    assert "SphereGeometry(50" in export, "export needs the gradient dome"
+    assert "sg.addColorStop(" in export, "export needs the gradient stops"
+    for narrow in ("PlaneGeometry(34,5)", "PlaneGeometry(30,5)"):
+        assert narrow not in export, f"export kept narrow strip {narrow}"
+
+    # same exposure as the viewport
+    exp_export = float(
+        export.split("toneMappingExposure = ")[1].split(";")[0])
+    assert 1.0 <= exp_export <= 1.4, exp_export
+
+    # same three-point rig intensities as the viewport
+    assert "HemisphereLight(0xf2f2f2, 0x6e6e6e, 0.85)" in export
+    assert "DirectionalLight(0xf4f4f4, 0.85)" in export
+    assert "DirectionalLight(0xc4c4c4, 0.55)" in export
+    assert "DirectionalLight(0xb0b0b0, 0.80)" in export
+
+
+def test_g14_the_water_plane_is_not_just_another_grey_panel():
+    """The water-plane comment said "denser teal" while its gradient stops
+    were r=g=b greys, so the sea rendered as a neutral slab and measured
+    indistinguishable in colour from the hull - which is exactly what
+    confused the lighting probes.  Pin that the stops actually carry a
+    cool cast (blue and green above red), while staying a hint rather than
+    a blue (the owner's monochrome UI verdict)."""
+    from pathlib import Path
+
+    js = (Path(__file__).resolve().parent.parent / "src" / "openhull"
+          / "gui_static" / "app.js").read_text(encoding="utf-8")
+    water = js.split("createRadialGradient(256, 256, 30", 1)[1]
+    water = water.split("wCtx.fillStyle", 1)[0]
+
+    import re
+    stops = re.findall(r"rgba\((\d+),(\d+),(\d+),", water)
+    assert len(stops) >= 3, stops
+    for r, g, b in stops:
+        r, g, b = int(r), int(g), int(b)
+        assert b > r, f"stop rgb({r},{g},{b}) has no cool cast"
+        assert b - r <= 20, (
+            f"stop rgb({r},{g},{b}) is too blue for a monochrome UI")

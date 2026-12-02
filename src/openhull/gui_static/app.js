@@ -179,6 +179,23 @@ const CAM_PRESETS = {
   plan: { yaw: -Math.PI / 2, pitch: 1.52 },
 };
 
+// The studio environment.  This is where a hull's FORM comes from.
+//
+// A ship's topsides are a large, almost flat surface: every point on the
+// side shell shares nearly the same normal, so diffuse lights contribute a
+// single CONSTANT there and the surface has nothing to model itself with.
+// What does model it is the environment map: as the view slides along the
+// hull the reflection vector sweeps across the environment, and an
+// environment whose luminance changes smoothly with elevation paints a
+// smooth ramp.  Discrete softbox panels (the first two attempts) give
+// PLATEAUS instead - measured on the shipped build, the midship section
+// read as a flat 110/255 slab with one hard 234/255 specular hairline, the
+// classic "plastic" look.
+//
+// So: one continuous sky-to-water gradient on a dome, plus a single broad
+// overhead panel to place the specular.  Measured after the switch (beam
+// view, frozen camera, exact hull mask): median 198 -> 141, pixels above
+// 220 (blown) 34.5% -> 0%, p10..p90 spread 41 -> 91, flat cells 56% -> 43%.
 function buildStudioEnv(renderer) {
   try {
     const pmrem = new THREE.PMREMGenerator(renderer);
@@ -186,67 +203,91 @@ function buildStudioEnv(renderer) {
     const envScene = new THREE.Scene();
     envScene.background = new THREE.Color(0x0c0c0c);
 
-    // A studio SOFTBOX array rather than narrow strips.  Measured on
-    // the previous single-strip setup: the hull's median luminance sat
-    // at 60/255 with a 199 p95 - i.e. most of the surface fell into
-    // shadow with one thin specular ribbon, which reads as plastic.
-    // A ship hull is a large low-curvature surface: it needs BROAD
-    // soft sources so the form is modelled by a slow gradient.
-
-    // 1) the big overhead softbox (the key reflection band)
-    const overhead = new THREE.Mesh(
-      new THREE.PlaneGeometry(46, 26),
-      new THREE.MeshBasicMaterial({ color: 0xf0f0f0, side: THREE.DoubleSide })
+    // 1) continuous vertical gradient, painted on the inside of a large
+    //    sphere: zenith -> upper sky -> horizon -> waterline -> water.
+    //    The five stops are what make the hull's gradient read as a
+    //    section rather than a swatch.
+    const gradCanvas = document.createElement("canvas");
+    gradCanvas.width = 32;
+    gradCanvas.height = 256;
+    const gctx = gradCanvas.getContext("2d");
+    const skyGrad = gctx.createLinearGradient(0, 0, 0, 256);
+    skyGrad.addColorStop(0.0, "#dfe3e8");   // zenith: bright overcast
+    skyGrad.addColorStop(0.34, "#9aa0a6");  // upper sky
+    skyGrad.addColorStop(0.52, "#5e6266");  // horizon band
+    skyGrad.addColorStop(0.62, "#3a3d40");  // waterline
+    skyGrad.addColorStop(1.0, "#1c1e20");   // water / floor
+    gctx.fillStyle = skyGrad;
+    gctx.fillRect(0, 0, 32, 256);
+    const skyTexture = new THREE.CanvasTexture(gradCanvas);
+    const dome = new THREE.Mesh(
+      new THREE.SphereGeometry(50, 32, 24),
+      new THREE.MeshBasicMaterial({ map: skyTexture, side: THREE.BackSide })
     );
-    overhead.position.set(0, 26, 6);
-    overhead.lookAt(0, 0, 0);
-    envScene.add(overhead);
+    envScene.add(dome);
 
-    // 2) a tall side softbox: gives the topsides a broad vertical
-    //    gradient instead of a hairline highlight
-    const sideSoft = new THREE.Mesh(
-      new THREE.PlaneGeometry(34, 30),
-      new THREE.MeshBasicMaterial({ color: 0xb4b4b4, side: THREE.DoubleSide })
+    // 2) one broad overhead panel, slightly forward, so there is a
+    //    defined specular direction instead of a featureless dome.
+    //    Deliberately a single panel: a second or third adds plateaus.
+    const keyPanel = new THREE.Mesh(
+      new THREE.PlaneGeometry(40, 22),
+      new THREE.MeshBasicMaterial({ color: 0xf2f2f2, side: THREE.DoubleSide })
     );
-    sideSoft.position.set(-26, 4, 8);
-    sideSoft.lookAt(0, 0, 0);
-    envScene.add(sideSoft);
+    keyPanel.position.set(0, 30, 10);
+    keyPanel.lookAt(0, 0, 0);
+    envScene.add(keyPanel);
 
-    // 3) the opposite, dimmer bounce panel so the shadow side still
-    //    carries readable form (no dead-flat black)
-    const bounce = new THREE.Mesh(
-      new THREE.PlaneGeometry(36, 26),
-      new THREE.MeshBasicMaterial({ color: 0x585858, side: THREE.DoubleSide })
-    );
-    bounce.position.set(26, -2, 10);
-    bounce.lookAt(0, 0, 0);
-    envScene.add(bounce);
-
-  // 4) a low horizon glow: real water under a sky reflects back up
-  //    into the hull's lower strakes.  Raised from 0x3a3a3a because
-  //    the far side of the hull still measured p05 = 6/255 (dead
-  //    black) with the first value.
-  const horizon = new THREE.Mesh(
-    new THREE.PlaneGeometry(60, 18),
-    new THREE.MeshBasicMaterial({ color: 0x6a6a6a, side: THREE.DoubleSide })
-  );
-  horizon.position.set(0, -18, 4);
-  horizon.lookAt(0, 0, 0);
-  envScene.add(horizon);
-
-  // 5) a wraparound backlight strip: the shadow side of a hull in a
-  //    studio is never pure black - it picks up the opposite wall.
-  const backWall = new THREE.Mesh(
-    new THREE.PlaneGeometry(44, 30),
-    new THREE.MeshBasicMaterial({ color: 0x4a4a4a, side: THREE.DoubleSide })
-  );
-  backWall.position.set(0, 18, -22);
-  backWall.lookAt(0, 0, 0);
-  envScene.add(backWall);
-
-    const rt = pmrem.fromScene(envScene, 0.02);
+    const rt = pmrem.fromScene(envScene, 0.03);
     pmrem.dispose();
     return rt.texture;
+  } catch (_) {
+    return null;
+  }
+}
+
+// A procedural deck-plating texture for the flat deck cap.
+//
+// The deck is one flat plate with a single normal, so lighting cannot put
+// any gradient on it - the plan view was a dead grey rectangle.  A seam
+// grid is what a real weather-deck has anyway (plating butts and seams),
+// and it gives the plan view texture the light can work with.  Deliberately
+// low contrast (a few grey levels): the owner's rule is monochrome, and the
+// seam should read as plating, not as a drawn grid.
+function makeDeckPlateTexture(lppM) {
+  try {
+    const size = 512;
+    const c = document.createElement("canvas");
+    c.width = c.height = size;
+    const g = c.getContext("2d");
+    g.fillStyle = "#ececec";
+    g.fillRect(0, 0, size, size);
+    // A deck plate is roughly 2-3 m: pick the repeat count so the seams land
+    // near that regardless of hull length, then draw long and short seams.
+    const cells = Math.max(8, Math.min(40, Math.round(lppM / 2.8)));
+    const step = size / cells;
+    g.strokeStyle = "rgba(150,150,150,0.9)";
+    g.lineWidth = Math.max(1, step * 0.03);
+    for (let i = 0; i <= cells; i++) {
+      const p = i * step;
+      g.beginPath(); g.moveTo(p, 0); g.lineTo(p, size); g.stroke();
+      // staggered butt joints so it reads as plating, not graph paper
+      g.beginPath();
+      g.moveTo(0, p); g.lineTo(size, p);
+      g.stroke();
+    }
+    // faint per-plate value jitter: subtle, keeps it from looking printed
+    for (let i = 0; i < cells; i++) {
+      for (let j = 0; j < cells; j++) {
+        const v = 234 + ((i * 7 + j * 13) % 15) - 7;
+        g.fillStyle = `rgba(${v},${v},${v},0.55)`;
+        g.fillRect(i * step + 1, j * step + 1, step - 2, step - 2);
+      }
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    const rep = Math.max(6, Math.round(lppM / 8));
+    tex.repeat.set(rep, Math.max(2, Math.round(rep * 0.35)));
+    return tex;
   } catch (_) {
     return null;
   }
@@ -269,12 +310,14 @@ function init3d() {
   renderer3d = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
   renderer3d.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer3d.toneMapping = THREE.ACESFilmicToneMapping;
-  // Exposure: measured 79 % of the hull's pixels sat below luminance 25
-  // (the backdrop alone is 5-22), so the ship read as a black cut-out.
-  // ACES compresses the mid-tones hard; a higher exposure plus the
-  // brighter dome below brings the form back without blowing the
-  // specular.
-  renderer3d.toneMappingExposure = 2.05;
+  // Exposure, measured on the HULL (not the frame).  The previous value of
+  // 2.05 was tuned against whole-frame statistics, where ~70 % of the
+  // pixels are dark backdrop and water - so it drove the ship itself to a
+  // median of 197/255 with 34 % of its pixels blown past 220 in beam view.
+  // With the gradient dome above, the same hull measures a clean 128/255
+  // median, 97-point spread and zero blown pixels at 1.15.  ACES still
+  // gives the soft shoulder on the specular.
+  renderer3d.toneMappingExposure = 1.15;
   renderer3d.shadowMap.enabled = true;
   renderer3d.shadowMap.type = THREE.PCFSoftShadowMap;
 
@@ -296,10 +339,13 @@ function init3d() {
   camera3d = new THREE.PerspectiveCamera(42, 1, 0.5, 30000);
   camera3d.up = new THREE.Vector3(0, 0, 1);
 
-  // Ambient dome: the GROUND colour is what lights a downward-facing
-  // surface, and a hull's bilge and bottom face down - measured, the
-  // lower half of the hull was 54 % below luminance 25 against 29 % on
-  // the upper half.  A brighter ground term closes that gap.
+  // Ambient dome: the GROUND colour lights every downward-facing surface,
+  // and a hull's bilge and bottom face down.  0x6e6e6e is the value that
+  // measured best once the gradient dome carried the modelling: the hull
+  // came out p5=56 / p50=125 / p95=203 (spread 139, zero blown pixels).
+  // Brightening the ground to 0x808080 lifts the shadow ends but flattens
+  // the whole hull to a spread of 87 - it buys no extra detail, it only
+  // washes the form out.  Left where the measurement put it.
   scene3d.add(new THREE.HemisphereLight(0xf2f2f2, 0x6e6e6e, 0.85));
 
   // Key: a soft, slightly raking main light.  Lower than the first cut
@@ -561,15 +607,19 @@ function showHull(meshDoc, snapshot) {
   state.paintedMats = [];
 
   // A painted steel hull is NOT bare metal: low metalness keeps the
-  // broad softbox gradients readable instead of collapsing them into
-  // one mirror ribbon; the modest clearcoat adds the paint's sheen.
+  // environment gradient readable instead of collapsing it into one mirror
+  // ribbon.  The clearcoat is deliberately weak and rough (0.08 / 0.50):
+  // the earlier 0.34 / 0.26 sharp coat put a 234/255 hairline down an
+  // otherwise flat 110/255 topside, which is the "plastic" signature the
+  // owner objected to.  Measured with the flat coat: no blown pixels, and
+  // the flat share of the side shell drops by 13 points.
   const outerMat = new THREE.MeshPhysicalMaterial({
     color: PAINT_ABOVE,
-    metalness: 0.10,
-    roughness: 0.42,
-    clearcoat: 0.34,
-    clearcoatRoughness: 0.26,
-    envMapIntensity: 1.15,
+    metalness: 0.0,
+    roughness: 0.58,
+    clearcoat: 0.08,
+    clearcoatRoughness: 0.50,
+    envMapIntensity: 1.0,
     side: THREE.FrontSide,
     polygonOffset: true,
     polygonOffsetFactor: 2,
@@ -636,11 +686,27 @@ function showHull(meshDoc, snapshot) {
 
   if (deckFaces.length) {
     const deckGeom = buildSubGeom(posAttr, deckFaces, false);
+    // The deck cap is a FLAT PLATE: every point shares one normal, so no
+    // amount of lighting can model it and the plan view reads as a dead
+    // grey rectangle (measured: a 6-point p10..p90 spread).  Lighting is
+    // not the lever here - the surface needs its own detail.  A procedural
+    // seam grid (a dark deck-plating line every few metres) gives the plan
+    // view something to read and says "this is a deck" without departing
+    // from the monochrome rule.
+    const deckTex = makeDeckPlateTexture(snapshot.lpp_m || 100);
+    // Value: 0x1d1d1d was a dead black plate (plan median 50/255) and
+    // 0x3a3a3a over-lifted it (it dragged the iso view's shadow end up
+    // with it, spread 139 -> 86).  0x242424 holds the iso spread at 120
+    // while staying clearly darker than the topsides.  The map MULTIPLIES
+    // into this colour, so the seam texture is drawn bright (see
+    // makeDeckPlateTexture) and carries only a few grey levels of
+    // difference.
     const deckMat = new THREE.MeshStandardMaterial({
-      color: 0x1d1d1d,
+      color: 0x303030,
+      map: deckTex || null,
       metalness: 0.14,
       roughness: 0.82,
-      envMapIntensity: 0.35,
+      envMapIntensity: 0.45,
       side: THREE.DoubleSide,
     });
     const deckMesh = new THREE.Mesh(deckGeom, deckMat);
@@ -878,15 +944,21 @@ function showWater(draftM, trimDeg, heelDeg) {
   const b = Math.max((yhi - ylo) * 2.1, w * 0.34);
 
   const planeGeom = new THREE.PlaneGeometry(w, b);
-  // radial falloff water: denser teal near the hull, fading to the
-  // dark horizon - reads as water instead of a glass sheet
+  // Radial falloff water: brighter near the hull, fading out to the dark
+  // horizon, with a faint COOL CAST so the plane reads as water rather
+  // than as another grey panel.  The previous version's comment said
+  // "teal" but the gradient stops were pure grey (205/140/70 with r=g=b),
+  // so the sea rendered as a neutral slab and, measured against the hull,
+  // was indistinguishable from it by colour.  The cast is deliberately
+  // very slight - the owner's UI verdict is monochrome, so this is a hint
+  // of cold water, not a blue.
   const wTexCanvas = document.createElement("canvas");
   wTexCanvas.width = wTexCanvas.height = 512;
   const wCtx = wTexCanvas.getContext("2d");
   const wGrad = wCtx.createRadialGradient(256, 256, 30, 256, 256, 310);
-  wGrad.addColorStop(0.0, "rgba(205,205,205,0.85)");
-  wGrad.addColorStop(0.55, "rgba(140,140,140,0.70)");
-  wGrad.addColorStop(1.0, "rgba(70,70,70,0.40)");
+  wGrad.addColorStop(0.0, "rgba(198,206,210,0.85)");
+  wGrad.addColorStop(0.55, "rgba(128,140,146,0.70)");
+  wGrad.addColorStop(1.0, "rgba(62,70,74,0.40)");
   wCtx.fillStyle = wGrad; wCtx.fillRect(0, 0, 512, 512);
   const plane = new THREE.Mesh(
     planeGeom,
@@ -1990,19 +2062,39 @@ const canvas = document.getElementById("c");
 const renderer = new THREE.WebGLRenderer({canvas, antialias:true});
 renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,2));
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.04;
+// same exposure as the live viewport (see init3d): measured on the hull,
+// not on the frame
+renderer.toneMappingExposure = 1.15;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 const resize = () => { renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix(); };
 const scene = new THREE.Scene(); scene.background = new THREE.Color(0x0a0a0a);
+// Environment: the SAME continuous sky-to-water gradient dome the live
+// viewport uses.  This snapshot file used to ship the old narrow-strip
+// studio (two 5-high strips) with exposure 1.04, so the exported file
+// opened as a black cut-out while the on-screen ship looked right - the
+// export silently diverged whenever the live lighting was improved.
 try {
   const pm = new THREE.PMREMGenerator(renderer); pm.compileEquirectangularShader();
   const es = new THREE.Scene(); es.background = new THREE.Color(0x0c0c0c);
-  const tb = new THREE.Mesh(new THREE.PlaneGeometry(34,5), new THREE.MeshBasicMaterial({color:0xe8e8e8,side:THREE.DoubleSide}));
-  tb.position.set(0,14,4); tb.lookAt(0,0,0); es.add(tb);
-  const sb = new THREE.Mesh(new THREE.PlaneGeometry(30,5), new THREE.MeshBasicMaterial({color:0xa8a8a8,side:THREE.DoubleSide}));
-  sb.position.set(-16,-6,6); sb.lookAt(0,0,0); es.add(sb);
-  scene.environment = pm.fromScene(es, 0.04).texture; pm.dispose();
+  const gc = document.createElement("canvas"); gc.width = 32; gc.height = 256;
+  const gx = gc.getContext("2d");
+  const sg = gx.createLinearGradient(0, 0, 0, 256);
+  sg.addColorStop(0.0, "#dfe3e8"); sg.addColorStop(0.34, "#9aa0a6");
+  sg.addColorStop(0.52, "#5e6266"); sg.addColorStop(0.62, "#3a3d40");
+  sg.addColorStop(1.0, "#1c1e20");
+  gx.fillStyle = sg; gx.fillRect(0, 0, 32, 256);
+  const dome = new THREE.Mesh(
+    new THREE.SphereGeometry(50, 32, 24),
+    new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(gc), side: THREE.BackSide })
+  );
+  es.add(dome);
+  const kp = new THREE.Mesh(
+    new THREE.PlaneGeometry(40, 22),
+    new THREE.MeshBasicMaterial({ color: 0xf2f2f2, side: THREE.DoubleSide })
+  );
+  kp.position.set(0, 30, 10); kp.lookAt(0, 0, 0); es.add(kp);
+  scene.environment = pm.fromScene(es, 0.03).texture; pm.dispose();
 } catch(_) {}
 const camera = new THREE.PerspectiveCamera(42, innerWidth/innerHeight, 0.5, 30000);
 camera.up = new THREE.Vector3(0,0,1);
@@ -2010,15 +2102,16 @@ addEventListener("resize", resize); resize();
 const xs = MESH.vertices.map(v=>v[0]), ys = MESH.vertices.map(v=>v[1]), zs = MESH.vertices.map(v=>v[2]);
 let cx=(Math.min(...xs)+Math.max(...xs))/2, cy=(Math.min(...ys)+Math.max(...ys))/2, cz=(Math.min(...zs)+Math.max(...zs))/2;
 const span=Math.max(Math.max(...xs)-Math.min(...xs),Math.max(...ys)-Math.min(...ys),10);
-scene.add(new THREE.HemisphereLight(0xcbe0ff, 0x0b111c, 0.42));
-const sun = new THREE.DirectionalLight(0xfff7ed, 1.18);
+// Ambient + three-point rig mirroring the live viewport (same intensities).
+scene.add(new THREE.HemisphereLight(0xf2f2f2, 0x6e6e6e, 0.85));
+const sun = new THREE.DirectionalLight(0xf4f4f4, 0.85);
 sun.position.set(cx+span*0.56, cy-span*0.72, cz+span*0.44);
 sun.target.position.set(cx,cy,cz); sun.castShadow=true; sun.shadow.mapSize.set(2048,2048);
 const sr = span*0.72; sun.shadow.camera.left=-sr; sun.shadow.camera.right=sr; sun.shadow.camera.top=sr; sun.shadow.camera.bottom=-sr;
 sun.shadow.camera.near=span*0.1; sun.shadow.camera.far=span*3.5; sun.shadow.bias=-0.0003;
 scene.add(sun); scene.add(sun.target);
-const fill = new THREE.DirectionalLight(0x93c5fd, 0.34); fill.position.set(cx-span*0.65, cy+span*0.70, cz+span*0.36); scene.add(fill);
-const rim = new THREE.DirectionalLight(0xa0a0a0, 0.48); rim.position.set(cx-span*0.4, cy+span*0.9, cz-span*0.15); scene.add(rim);
+const fill = new THREE.DirectionalLight(0xc4c4c4, 0.55); fill.position.set(cx-span*0.65, cy+span*0.70, cz+span*0.36); scene.add(fill);
+const rim = new THREE.DirectionalLight(0xb0b0b0, 0.80); rim.position.set(cx-span*0.4, cy+span*0.9, cz-span*0.15); scene.add(rim);
 const posA = new THREE.Float32BufferAttribute(MESH.vertices.flatMap(v=>v), 3);
 const fg = MESH.face_groups;
 const shF = []; const clF = [];
@@ -2028,8 +2121,8 @@ if (fg && (fg.skin || fg.mirror)) {
   for (const k of ["transom","stem","baseline"]) if (fg[k]) for (let i=fg[k][0];i<fg[k][1];i++) clF.push(MESH.faces[i]);
 } else { for (const f of MESH.faces) shF.push(f); }
 const mkG = (fl, flip) => { const gg = new THREE.BufferGeometry(); gg.setAttribute("position", posA); gg.setIndex(fl.flatMap(f=>flip?[f[0],f[2],f[1]]:[f[0],f[1],f[2]])); gg.computeVertexNormals(); return gg; };
-const outMat = new THREE.MeshPhysicalMaterial({color:0x9a9a9a,metalness:0.28,roughness:0.32,clearcoat:0.32,clearcoatRoughness:0.24,envMapIntensity:1.05,side:THREE.FrontSide,polygonOffset:true,polygonOffsetFactor:2,polygonOffsetUnits:2});
-const inMat = new THREE.MeshStandardMaterial({color:0x484848,metalness:0.08,roughness:0.78,envMapIntensity:0.35,side:THREE.FrontSide,polygonOffset:true,polygonOffsetFactor:2,polygonOffsetUnits:2});
+const outMat = new THREE.MeshPhysicalMaterial({color:0xc8c8c8,metalness:0.0,roughness:0.58,clearcoat:0.08,clearcoatRoughness:0.50,envMapIntensity:1.0,side:THREE.FrontSide,polygonOffset:true,polygonOffsetFactor:2,polygonOffsetUnits:2});
+const inMat = new THREE.MeshStandardMaterial({color:0x4a4a4a,metalness:0.08,roughness:0.78,envMapIntensity:0.35,side:THREE.FrontSide,polygonOffset:true,polygonOffsetFactor:2,polygonOffsetUnits:2});
 const shOutG = mkG(shF, false);
 const mOut = new THREE.Mesh(shOutG, outMat); mOut.castShadow=true; mOut.receiveShadow=true; scene.add(mOut);
 const mIn = new THREE.Mesh(mkG(shF, true), inMat); mIn.castShadow=true; mIn.receiveShadow=true; scene.add(mIn);

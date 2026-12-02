@@ -124,7 +124,7 @@ chain, dimension scans, RAOs). Install and per-harness snippets:
    source.
 2. **Three-tier verification, acceptance by numbers.** Closed-form
    solids, independent-path cross-checks and public benchmarks pin
-   every feature — 759 collected tests (marked skips without optional
+   every feature — 761 collected tests (marked skips without optional
    extras), full record in [VALIDATION.md](VALIDATION.md).
 3. **Declared approximations & cleanroom MIT compliance.** Wall-sided
    decks, damping ranges, fitting tolerances and suppressed degrees of
