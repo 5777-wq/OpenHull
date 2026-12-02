@@ -22,6 +22,10 @@ from openhull.mcp_server import (
     build_server,
     taskbook_template_text,
     tool_check,
+    tool_hull_damage,
+    tool_hull_kn,
+    tool_hull_loading,
+    tool_hull_strength,
     tool_optimize,
     tool_rao,
     tool_run,
@@ -41,6 +45,9 @@ MCP_TOOLS = {
     "openhull_hull_template", "openhull_hull_model",
     # Stage 2 A-round capability wiring (FFD bulge / plate unfold)
     "openhull_hull_ffd", "openhull_hull_unfold",
+    # Stage 3 engineering deeper water (KN / loading / damage / strength)
+    "openhull_hull_kn", "openhull_hull_loading",
+    "openhull_hull_damage", "openhull_hull_strength",
 }
 
 
@@ -253,3 +260,122 @@ def test_stdio_session_end_to_end(tmp_path):
     doc = json.loads(text)
     assert doc["ok"] is True
     assert doc["cli"].startswith("openhull ")
+
+
+# ------------------------------------------------- Stage 3.7 tools
+# The four Stage 3 tools take a CONDITION as YAML TEXT (an agent has
+# no filesystem of its own), so the wrapper writes it to the call's
+# temp dir and the CLI reads the path.  Each test drives the real CLI
+# child process on a barge fixture registered in a temp ledger.
+
+_BARGE_CONDITION = (
+    "condition:\n"
+    "  name: trial\n"
+    "  lightship:\n"
+    "    weight_t: 1640\n"
+    "    lcg_m: 50\n"
+    "    vcg_m: 2.5\n"
+)
+
+
+def _barge_ledger(tmp_path):
+    """Register a 100 x 8 x 10 barge in a temp ledger; return (path, W)."""
+    import numpy as np
+
+    from openhull import OffsetsTable, Workspace
+
+    stations = np.linspace(0.0, 100.0, 21)
+    waterlines = np.linspace(0.0, 10.0, 11)
+    y = np.full((21, 11), 4.0)
+    table = OffsetsTable(lpp=100.0, beam=8.0, stations=stations,
+                         waterlines=waterlines, half_breadths=y)
+    ws = tmp_path / "ws.json"
+    ledger = Workspace()
+    ledger.register_hull(table, "barge")
+    ledger.save(ws)
+    return str(ws), 1.025 * 9.8 * 100.0 * 8.0 * 2.0
+
+
+def test_tool_hull_kn_returns_the_cross_curve_grid(tmp_path):
+    ws, _w = _barge_ledger(tmp_path)
+    doc = json.loads(tool_hull_kn("barge", "1600,3200", 10.0,
+                                 angles="2,4,6", workspace=ws))
+    assert doc["ok"] is True, doc.get("stderr_tail")
+    res = doc["result"]
+    # the KN grid is displacement x angle, KG-independent shape arms
+    assert len(res["displacements_t"]) == 2
+    assert res["angles_deg"] == [2.0, 4.0, 6.0]
+    kn = res["kn_m"]
+    assert len(kn) == 2 and len(kn[0]) == 3
+    # every arm is positive and grows with heel on a barge
+    for row in kn:
+        assert all(v > 0.0 for v in row)
+        assert row == sorted(row)
+
+
+def test_tool_hull_loading_streams_the_assembly_and_stability(tmp_path):
+    ws, _w = _barge_ledger(tmp_path)
+    doc = json.loads(tool_hull_loading("barge", _BARGE_CONDITION,
+                                       workspace=ws))
+    assert doc["ok"] is True, doc.get("stderr_tail")
+    res = doc["result"]
+    assert res["assembly"]["displacement_t"] == pytest.approx(
+        1640.0, rel=1e-6)
+    assert res["attitude"]["draft_mid_m"] > 0.0
+    assert "gm" in res["stability"]
+    assert res["readback_rel_diff"] < 1e-3
+
+
+def test_tool_hull_damage_reports_equilibrium_and_verdicts(tmp_path):
+    ws, _w = _barge_ledger(tmp_path)
+    doc = json.loads(tool_hull_damage(
+        "barge", _BARGE_CONDITION, "Cargo Hold 1=0.6", workspace=ws))
+    assert doc["ok"] is True, doc.get("stderr_tail")
+    res = doc["result"]
+    assert res["damaged"]["converged"] is True
+    assert res["damaged"]["draft_mid_m"] > 0.0
+    # the deterministic criterion set rides in the payload
+    for key in ("heel", "gm", "residual_gz", "residual_range",
+                "residual_area"):
+        assert key in res["checks"]
+    assert all(v.get("verdict") in ("PASS", "FAIL")
+               for v in res["checks"].values())
+
+
+def test_tool_hull_damage_receives_the_condition_as_text(tmp_path):
+    """The condition arrives as TEXT, not a path: an empty text must be
+    the CLI's own refusal, never a silent default condition."""
+    ws, _w = _barge_ledger(tmp_path)
+    doc = json.loads(tool_hull_damage("barge", "", "Cargo Hold 1",
+                                      workspace=ws))
+    # the CLI exits non-zero on a malformed/empty condition file
+    assert doc["ok"] is False
+    assert doc["exit_code"] not in (None, 0)
+
+
+def test_tool_hull_strength_returns_the_girder_and_verdicts(tmp_path):
+    ws, w_kn = _barge_ledger(tmp_path)
+    doc = json.loads(tool_hull_strength(
+        "barge", w_kn, 0.85, 3.0, 3.0, draft_m=2.0, workspace=ws))
+    assert doc["ok"] is True, doc.get("stderr_tail")
+    res = doc["result"]
+    assert res["still_water"]["weight_residual_rel"] < 1e-6
+    assert res["rule_wave"]["route"] == "rule_iacs_ccs"
+    assert len(res["still_water"]["stations_x_m"]) == 21
+    assert len(res["still_water"]["shear_kn"]) == 21
+    assert len(res["strength"]["checks"]) == 2
+    assert res["strength"]["overall"] in ("PASS", "FAIL")
+
+
+def test_stage37_tool_descriptions_ride_the_server_surface():
+    """The four new tools are registered with non-empty descriptions
+    (the harness reads them), and the instructions text names them."""
+    try:
+        tools, _res = _server_inspection()
+    except ImportError:
+        pytest.skip("openhull[mcp] extra not installed")
+    by_name = {t.name: t for t in tools}
+    for name in ("openhull_hull_kn", "openhull_hull_loading",
+                 "openhull_hull_damage", "openhull_hull_strength"):
+        assert name in by_name, name
+        assert by_name[name].description

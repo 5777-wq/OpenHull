@@ -19,6 +19,7 @@ const state = {
   linesGroups: null,
   draft: null,
   trim: 0,
+  heel: 0,
   waterMesh: null,
   waterFrame: null,
   hullGroup: null,
@@ -27,6 +28,7 @@ const state = {
   deckCapMesh: null,
   hullWire: null,
   lines3dGroup: null,
+  compGroup: null,
   stageGrid: null,
   dockShadowPlane: null,
   showWireframe: false,
@@ -35,9 +37,11 @@ const state = {
   pointerTool: "orbit", // "orbit" | "pan"
   hydroCtrl: null,
   trimCtrl: null,
+  heelCtrl: null,
   linesCtrl: null,
   draftTimer: null,
   trimTimer: null,
+  heelTimer: null,
   modelId: "",        // A轮: multi-patch IGES direct view
   modelGroup: null,
   unfoldCtrl: null,
@@ -90,7 +94,10 @@ function updateHudAttitude() {
     hud.textContent = "";
     return;
   }
-  hud.textContent = `吃水 ${state.draft.toFixed(2)} m · 纵倾 ${fmtTrim(state.trim)}`;
+  hud.textContent = `吃水 ${state.draft.toFixed(2)} m · 纵倾 ${fmtTrim(state.trim)}`
+    + (Math.abs(state.heel || 0) > 1e-9
+      ? ` · 横倾 ${(state.heel > 0 ? "+" : "")}${state.heel.toFixed(1)}°`
+      : "");
 }
 
 function renderVesselDims(snap) {
@@ -179,32 +186,65 @@ function buildStudioEnv(renderer) {
     const envScene = new THREE.Scene();
     envScene.background = new THREE.Color(0x0c0c0c);
 
-    // Narrow high-contrast studio light strips for sharp automotive/hull specular ribbons
-    const topBox = new THREE.Mesh(
-      new THREE.PlaneGeometry(34, 5),
-      new THREE.MeshBasicMaterial({ color: 0xe8e8e8, side: THREE.DoubleSide })
-    );
-    topBox.position.set(0, 14, 4);
-    topBox.lookAt(0, 0, 0);
-    envScene.add(topBox);
+    // A studio SOFTBOX array rather than narrow strips.  Measured on
+    // the previous single-strip setup: the hull's median luminance sat
+    // at 60/255 with a 199 p95 - i.e. most of the surface fell into
+    // shadow with one thin specular ribbon, which reads as plastic.
+    // A ship hull is a large low-curvature surface: it needs BROAD
+    // soft sources so the form is modelled by a slow gradient.
 
-    const sideBox = new THREE.Mesh(
-      new THREE.PlaneGeometry(30, 5),
-      new THREE.MeshBasicMaterial({ color: 0xa8a8a8, side: THREE.DoubleSide })
+    // 1) the big overhead softbox (the key reflection band)
+    const overhead = new THREE.Mesh(
+      new THREE.PlaneGeometry(46, 26),
+      new THREE.MeshBasicMaterial({ color: 0xf0f0f0, side: THREE.DoubleSide })
     );
-    sideBox.position.set(-16, -6, 6);
-    sideBox.lookAt(0, 0, 0);
-    envScene.add(sideBox);
+    overhead.position.set(0, 26, 6);
+    overhead.lookAt(0, 0, 0);
+    envScene.add(overhead);
 
-    const lowFill = new THREE.Mesh(
-      new THREE.PlaneGeometry(26, 6),
-      new THREE.MeshBasicMaterial({ color: 0x1c1c1c, side: THREE.DoubleSide })
+    // 2) a tall side softbox: gives the topsides a broad vertical
+    //    gradient instead of a hairline highlight
+    const sideSoft = new THREE.Mesh(
+      new THREE.PlaneGeometry(34, 30),
+      new THREE.MeshBasicMaterial({ color: 0xb4b4b4, side: THREE.DoubleSide })
     );
-    lowFill.position.set(12, 10, -8);
-    lowFill.lookAt(0, 0, 0);
-    envScene.add(lowFill);
+    sideSoft.position.set(-26, 4, 8);
+    sideSoft.lookAt(0, 0, 0);
+    envScene.add(sideSoft);
 
-    const rt = pmrem.fromScene(envScene, 0.04);
+    // 3) the opposite, dimmer bounce panel so the shadow side still
+    //    carries readable form (no dead-flat black)
+    const bounce = new THREE.Mesh(
+      new THREE.PlaneGeometry(36, 26),
+      new THREE.MeshBasicMaterial({ color: 0x585858, side: THREE.DoubleSide })
+    );
+    bounce.position.set(26, -2, 10);
+    bounce.lookAt(0, 0, 0);
+    envScene.add(bounce);
+
+  // 4) a low horizon glow: real water under a sky reflects back up
+  //    into the hull's lower strakes.  Raised from 0x3a3a3a because
+  //    the far side of the hull still measured p05 = 6/255 (dead
+  //    black) with the first value.
+  const horizon = new THREE.Mesh(
+    new THREE.PlaneGeometry(60, 18),
+    new THREE.MeshBasicMaterial({ color: 0x6a6a6a, side: THREE.DoubleSide })
+  );
+  horizon.position.set(0, -18, 4);
+  horizon.lookAt(0, 0, 0);
+  envScene.add(horizon);
+
+  // 5) a wraparound backlight strip: the shadow side of a hull in a
+  //    studio is never pure black - it picks up the opposite wall.
+  const backWall = new THREE.Mesh(
+    new THREE.PlaneGeometry(44, 30),
+    new THREE.MeshBasicMaterial({ color: 0x4a4a4a, side: THREE.DoubleSide })
+  );
+  backWall.position.set(0, 18, -22);
+  backWall.lookAt(0, 0, 0);
+  envScene.add(backWall);
+
+    const rt = pmrem.fromScene(envScene, 0.02);
     pmrem.dispose();
     return rt.texture;
   } catch (_) {
@@ -229,7 +269,12 @@ function init3d() {
   renderer3d = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
   renderer3d.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer3d.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer3d.toneMappingExposure = 1.04;
+  // Exposure: measured 79 % of the hull's pixels sat below luminance 25
+  // (the backdrop alone is 5-22), so the ship read as a black cut-out.
+  // ACES compresses the mid-tones hard; a higher exposure plus the
+  // brighter dome below brings the form back without blowing the
+  // specular.
+  renderer3d.toneMappingExposure = 2.05;
   renderer3d.shadowMap.enabled = true;
   renderer3d.shadowMap.type = THREE.PCFSoftShadowMap;
 
@@ -251,9 +296,15 @@ function init3d() {
   camera3d = new THREE.PerspectiveCamera(42, 1, 0.5, 30000);
   camera3d.up = new THREE.Vector3(0, 0, 1);
 
-  scene3d.add(new THREE.HemisphereLight(0xe8e8e8, 0x141414, 0.78));
+  // Ambient dome: the GROUND colour is what lights a downward-facing
+  // surface, and a hull's bilge and bottom face down - measured, the
+  // lower half of the hull was 54 % below luminance 25 against 29 % on
+  // the upper half.  A brighter ground term closes that gap.
+  scene3d.add(new THREE.HemisphereLight(0xf2f2f2, 0x6e6e6e, 0.85));
 
-  keyLight3d = new THREE.DirectionalLight(0xf2f2f2, 1.12);
+  // Key: a soft, slightly raking main light.  Lower than the first cut
+  // (1.12) so the softbox environment does more of the modelling.
+  keyLight3d = new THREE.DirectionalLight(0xf4f4f4, 0.85);
   keyLight3d.position.set(220, -240, 180);
   keyLight3d.castShadow = true;
   keyLight3d.shadow.mapSize.set(2048, 2048);
@@ -261,11 +312,13 @@ function init3d() {
   scene3d.add(keyLight3d);
   scene3d.add(keyLight3d.target);
 
-  fillLight3d = new THREE.DirectionalLight(0xb8b8b8, 0.42);
+  // Fill and rim raised: the shadow side must stay readable, and the
+  // rim is what separates the hull from the dark backdrop.
+  fillLight3d = new THREE.DirectionalLight(0xc4c4c4, 0.55);
   fillLight3d.position.set(-220, 260, 140);
   scene3d.add(fillLight3d);
 
-  rimLight3d = new THREE.DirectionalLight(0xa0a0a0, 0.62);
+  rimLight3d = new THREE.DirectionalLight(0xb0b0b0, 0.80);
   rimLight3d.position.set(-160, 320, -60);
   scene3d.add(rimLight3d);
 
@@ -441,6 +494,8 @@ function showHull(meshDoc, snapshot) {
   disposeObject(state.hullWire);
   disposeObject(state.stageGrid);
   disposeObject(state.dockShadowPlane);
+  disposeObject(state.compGroup);
+  state.compGroup = null;
   disposeObject(state.lines3dGroup);
   state.hullGroup = null;
   state.outerMeshes = [];
@@ -505,13 +560,16 @@ function showHull(meshDoc, snapshot) {
   };
   state.paintedMats = [];
 
+  // A painted steel hull is NOT bare metal: low metalness keeps the
+  // broad softbox gradients readable instead of collapsing them into
+  // one mirror ribbon; the modest clearcoat adds the paint's sheen.
   const outerMat = new THREE.MeshPhysicalMaterial({
     color: PAINT_ABOVE,
-    metalness: 0.24,
-    roughness: 0.38,
-    clearcoat: 0.22,
-    clearcoatRoughness: 0.30,
-    envMapIntensity: 0.85,
+    metalness: 0.10,
+    roughness: 0.42,
+    clearcoat: 0.34,
+    clearcoatRoughness: 0.26,
+    envMapIntensity: 1.15,
     side: THREE.FrontSide,
     polygonOffset: true,
     polygonOffsetFactor: 2,
@@ -670,7 +728,11 @@ function showHull(meshDoc, snapshot) {
   orbitHome.cx = cx;
   orbitHome.cy = cy;
   orbitHome.cz = cz;
-  orbitHome.dist = span * 1.32;
+  // Framing: the first cut sat at span*1.32, which on a 280 m hull put
+  // the ship in a small patch of a wide canvas (measured: the hull's
+  // gradient footprint covered under a third of the viewport width),
+  // so the surface modelling was unreadable at this size.  Pull in.
+  orbitHome.dist = span * 0.92;
 
   Object.assign(orbitTarget, {
     yaw: CAM_PRESETS.iso.yaw,
@@ -682,7 +744,83 @@ function showHull(meshDoc, snapshot) {
   setActiveCamBtn("iso");
 
   $("viewportTitle").textContent = `三维船体 · ${state.hullId}`;
-  showWater(snapshot.draft_m, state.trim);
+  showWater(snapshot.draft_m, state.trim, state.heel);
+  drawCompartments();
+}
+
+/* ------------------------------------------------------------------ */
+/* Stage 3.7: declared compartment boxes as translucent 3D solids     */
+function disposeCompartments() {
+  if (state.compGroup) {
+    disposeObject(state.compGroup);
+    state.compGroup = null;
+  }
+}
+
+async function drawCompartments() {
+  disposeCompartments();
+  if (!state.hullId || state.modelId) return;
+  let doc;
+  try {
+    doc = await api(`/api/hull/${encodeURIComponent(state.hullId)}/compartments`);
+  } catch (err) {
+    if (!err.isRefusal) throw err;
+    return;
+  }
+  const boxes = doc.compartments || [];
+  if (!boxes.length) return;
+  const group = new THREE.Group();
+  // grayscale by kind (the deck's monochrome rule): holds deepest,
+  // tanks mid, peaks/voids lightest
+  const kindShade = {
+    hold: 0x3f3f3f, machinery: 0x4a4a4a, tank: 0x585858,
+    peak: 0x666666, void: 0x767676,
+  };
+  // the workbench frame is three.x = ship x, three.y = ship y
+  // (transverse), three.z = ship z (UP, the draft axis)
+  for (const b of boxes) {
+    const bb = b.bounds_m;
+    const sx = bb.x1_m - bb.x0_m;
+    const sz = bb.z1_m - bb.z0_m;
+    const y0 = bb.y0_m;
+    const y1 = bb.y1_m;
+    const sy = y1 - y0;
+    if (!(sx > 0 && sy > 0 && sz > 0)) continue;
+    const shade = kindShade[b.kind] || 0x555555;
+    // the declared band is the STARBOARD slice; draw the P+S pair the
+    // capacity table lists as one entry (a full-beam box mirrors onto
+    // itself at y0 = 0 and is drawn once)
+    const bands = y0 <= 1e-9 ? [[y0, y1]] : [[y0, y1], [-y1, -y0]];
+    for (const [lo, hi] of bands) {
+      const geom = new THREE.BoxGeometry(sx, hi - lo, sz);
+      const mesh = new THREE.Mesh(geom, new THREE.MeshBasicMaterial({
+        color: shade,
+        transparent: true,
+        opacity: 0.2,
+        depthWrite: false,
+      }));
+      mesh.position.set(
+        (bb.x0_m + bb.x1_m) / 2,
+        (lo + hi) / 2,
+        (bb.z0_m + bb.z1_m) / 2
+      );
+      mesh.userData.compartment = b.name;
+      mesh.userData.kind = b.kind;
+      group.add(mesh);
+      const edges = new THREE.LineSegments(
+        new THREE.EdgesGeometry(geom),
+        new THREE.LineBasicMaterial({
+          color: 0xdcdcdc, transparent: true, opacity: 0.45,
+          depthWrite: false,
+        })
+      );
+      edges.position.copy(mesh.position);
+      group.add(edges);
+    }
+  }
+  state.compGroup = group;
+  scene3d.add(group);
+  applyHeel(state.heel);
 }
 
 function showLines3d(groups) {
@@ -717,7 +855,7 @@ function showLines3d(groups) {
   scene3d.add(group);
 }
 
-function showWater(draftM, trimDeg) {
+function showWater(draftM, trimDeg, heelDeg) {
   disposeObject(state.waterMesh);
   disposeObject(state.waterFrame);
   state.waterMesh = null;
@@ -772,11 +910,14 @@ function showWater(draftM, trimDeg) {
     })
   );
 
-  // Tilt waterplane by trim (ship frame: z-up, x fwd; normal = (-tan, 0, 1)/norm)
-  const t = Math.tan(((trimDeg || 0) * Math.PI) / 180);
+  // Tilt the waterplane by trim ONLY (heel is carried by the HULL
+  // rigid-body rotation, below): a real sea surface stays level, the
+  // ship heels into it.  Ship frame: z-up, x fwd; the trim tilt gives
+  // the plane the normal (-tan(trim), 0, 1).
+  const tt = Math.tan(((trimDeg || 0) * Math.PI) / 180);
   const quat = new THREE.Quaternion().setFromUnitVectors(
     new THREE.Vector3(0, 0, 1),
-    new THREE.Vector3(-t, 0, 1).normalize()
+    new THREE.Vector3(-tt, 0, 1).normalize()
   );
   const pos = new THREE.Vector3((lo + hi) / 2, 0, draftM);
   plane.quaternion.copy(quat);
@@ -788,6 +929,23 @@ function showWater(draftM, trimDeg) {
   state.waterFrame = frame;
   scene3d.add(plane);
   scene3d.add(frame);
+
+  // HEEL: the SEA stays level (above), the SHIP heels into it.  A
+  // rigid-body rotation about the ship's longitudinal axis (three.x)
+  // is exactly what a heeling ship does - the hull, its wireframe and
+  // the compartment overlay all turn together.
+  applyHeel(heelDeg);
+}
+
+function applyHeel(heelDeg) {
+  const a = ((heelDeg || 0) * Math.PI) / 180;
+  // three convention: the ship's x runs along the page-x, y is
+  // transverse, z up.  Rotating +a about x sinks the +y (starboard)
+  // side for a positive heel, matching the declared sign.
+  for (const obj of [state.hullGroup, state.hullWire, state.compGroup]) {
+    if (!obj) continue;
+    obj.rotation.x = a;
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -1590,12 +1748,21 @@ function renderTeaching(doc, title) {
 
 function renderTrim(doc) {
   const b = doc.buoyancy;
+  const isHeeled = Math.abs(b.heel_deg || 0) > 1e-9;
+  // a heeled attitude reads the single-path B2 chain: -1.0 means "no
+  // two-path residual measured", never a fabricated zero
+  const relCell = b.volume_rel_diff < 0
+    ? fmtCell("—", "单路径（横倾态）")
+    : fmtCell((b.volume_rel_diff * 100).toFixed(4), "%");
   const rows = [
     ["排水体积 ∇", fmtCell(b.volume_m3.toFixed(2), "m³")],
     ["浮心纵向 LCB", fmtCell(b.lcb_m.toFixed(3), "m（自艉垂线）")],
     ["浮心高 VCB", fmtCell(b.vcb_m.toFixed(3), "m")],
-    ["双路径互差", fmtCell((b.volume_rel_diff * 100).toFixed(4), "%")],
   ];
+  if (isHeeled && b.tcb_m != null) {
+    rows.push(["浮心横向 TCB", fmtCell(b.tcb_m.toFixed(3), "m（右舷为正）")]);
+  }
+  rows.push(["双路径互差", relCell]);
   $("trimTable").innerHTML = rows
     .map((r) => `<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`)
     .join("");
@@ -1635,6 +1802,10 @@ async function refreshHull() {
   trimSlider.value = 0;
   syncRangeTrack(trimSlider);
   state.trim = 0;
+  const heelSlider = $("heelSlider");
+  heelSlider.value = 0;
+  syncRangeTrack(heelSlider);
+  state.heel = 0;
   $("trimLabel").textContent = "0.0°";
 
   updateHudAttitude();
@@ -1681,23 +1852,30 @@ async function refreshTrim() {
   state.trimCtrl = ctrl;
   const draft = Number($("draftSlider").value) / 1000;
   const trim = Number($("trimSlider").value) / 10;
-  $("trimLabel").textContent = fmtTrim(trim);
+  const heel = Number($("heelSlider").value) / 10;
+  $("trimLabel").textContent = fmtTrim(trim)
+    + (Math.abs(heel) > 1e-9 ? ` / ${heel > 0 ? "+" : ""}${heel.toFixed(1)}°` : "");
   state.trim = trim;
+  state.heel = heel;
   updateHudAttitude();
   const mode = $("modeTeaching").checked ? "teaching" : "engineering";
-  const hint =
-    Math.abs(draft - state.snapshot.draft_m) < 0.05 && trim !== 0
-      ? "当前吃水正处于型值表最顶水线，先将吃水滑块往左调低一点，再调纵倾即可。"
-      : "";
+  const hints = [];
+  if (Math.abs(draft - state.snapshot.draft_m) < 0.05 && trim !== 0) {
+    hints.push("当前吃水正处于型值表最顶水线，先将吃水滑块往左调低一点，再调纵倾即可。");
+  }
+  if (Math.abs(draft - state.snapshot.draft_m) < 0.05 && Math.abs(heel) > 1e-9) {
+    hints.push("当前吃水正处于型值表最顶水线，先将吃水滑块往左调低一点，再调横倾即可。");
+  }
+  const hint = hints.join(" ");
   try {
     const doc = await api(
-      `/api/hull/${encodeURIComponent(state.hullId)}/attitude?draft=${draft}&trim=${trim}&mode=${mode}`,
+      `/api/hull/${encodeURIComponent(state.hullId)}/attitude?draft=${draft}&trim=${trim}&heel=${heel}&mode=${mode}`,
       ctrl.signal,
       hint
     );
     renderTrim(doc);
-    renderTeaching(doc, "带纵倾浮态");
-    showWater(draft, trim);
+    renderTeaching(doc, "带纵倾 / 横倾浮态");
+    showWater(draft, trim, heel);
     if (state.linesGroups) drawLines(state.linesGroups, state.snapshot);
   } catch (err) {
     if (err.name !== "AbortError" && !err.isRefusal) throw err;
@@ -1918,7 +2096,7 @@ function scheduleDraft() {
   $("draftLabel").textContent = `${draft.toFixed(2)} m`;
   state.draft = draft;
   updateHudAttitude();
-  showWater(draft, state.trim);
+  showWater(draft, state.trim, state.heel);
   if (state.linesGroups && state.snapshot) drawLines(state.linesGroups, state.snapshot);
   clearTimeout(state.draftTimer);
   state.draftTimer = setTimeout(() => refreshHydro(), 80);
@@ -1930,13 +2108,33 @@ function scheduleTrim() {
   syncRangeTrack(slider);
   const draft = Number($("draftSlider").value) / 1000;
   const trim = Number(slider.value) / 10;
-  $("trimLabel").textContent = fmtTrim(trim);
+  const heel = Number($("heelSlider").value) / 10;
+  $("trimLabel").textContent = fmtTrim(trim)
+    + (Math.abs(heel) > 1e-9 ? ` / ${heel > 0 ? "+" : ""}${heel.toFixed(1)}°` : "");
   state.trim = trim;
+  state.heel = heel;
   updateHudAttitude();
-  showWater(draft, trim);
+  showWater(draft, trim, heel);
   if (state.linesGroups) drawLines(state.linesGroups, state.snapshot);
   clearTimeout(state.trimTimer);
   state.trimTimer = setTimeout(() => refreshTrim(), 80);
+}
+
+function scheduleHeel() {
+  if (!state.hullId || !state.snapshot || state.modelId) return;
+  const slider = $("heelSlider");
+  syncRangeTrack(slider);
+  const draft = Number($("draftSlider").value) / 1000;
+  const trim = Number($("trimSlider").value) / 10;
+  const heel = Number(slider.value) / 10;
+  $("trimLabel").textContent = fmtTrim(trim)
+    + (Math.abs(heel) > 1e-9 ? ` / ${heel > 0 ? "+" : ""}${heel.toFixed(1)}°` : "");
+  state.heel = heel;
+  updateHudAttitude();
+  showWater(draft, trim, heel);
+  if (state.linesGroups) drawLines(state.linesGroups, state.snapshot);
+  clearTimeout(state.heelTimer);
+  state.heelTimer = setTimeout(() => refreshTrim(), 80);
 }
 
 async function init() {
@@ -1944,6 +2142,7 @@ async function init() {
   initLinesInteraction();
   syncRangeTrack($("draftSlider"));
   syncRangeTrack($("trimSlider"));
+  syncRangeTrack($("heelSlider"));
 
   if (typeof ResizeObserver === "function") {
     new ResizeObserver(() => {
@@ -2020,6 +2219,7 @@ async function init() {
   }
   $("draftSlider").addEventListener("input", scheduleDraft);
   $("trimSlider").addEventListener("input", scheduleTrim);
+  $("heelSlider").addEventListener("input", scheduleHeel);
   $("modeTeaching").addEventListener("change", () => {
     refreshHydro();
     refreshLines();

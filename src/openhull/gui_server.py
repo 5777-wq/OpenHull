@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import threading
 import time
 from dataclasses import dataclass
@@ -33,11 +34,14 @@ from importlib.resources import as_file, files
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+import numpy as np
+
 from .attitude import (  # same-package internals
     Attitude,
     _hull_registry,
     buoyancy_at_attitude,
 )
+from .b2 import _buoyancy_heel_trim, _refined_rings
 from .hydrostatics import hydrostatics_at
 from .intersections import (
     curves_for_drawing,
@@ -129,6 +133,96 @@ def _span(spec: str, name: str) -> tuple[float, float]:
             f"{name} span", spec, "lo < hi",
             f"got lo {lo} / hi {hi}; an empty span covers no panel.")
     return lo, hi
+
+
+def _heeled_buoyancy(
+    table, draft_mid_m: float, trim_deg: float, heel_deg: float,
+    x_mid_m: float,
+) -> dict:
+    """Heeled buoyancy from the Stage 3.1 B2 section machinery.
+
+    The attitude module's geometric clip declares heel = 0 only, so the
+    heel slider reads the chain that carries heel for real
+    (``b2._buoyancy_heel_trim`` — the same per-station Sutherland-
+    Hodgman clip against the heeled/trimmed plane that the large-angle
+    chain has always used).  The GUI never recomputes anything: this is
+    a direct call into a whitelisted core function.
+    """
+    if not math.isfinite(heel_deg) or abs(heel_deg) > 80.0:
+        raise _ApiError(
+            "heel", heel_deg, "|heel| <= 80 deg",
+            "the heeled section clip runs inside the wall-sided "
+            "domain; past 80 deg the deck closure stops being the "
+            "declared approximation.")
+    lpp = float(table.stations[-1])
+    rings = _refined_rings(table, float(np.max(table.waterlines)))
+    xs = np.asarray(table.stations, dtype=float)
+    volume, xb, yb, zb = _buoyancy_heel_trim(
+        rings, xs, x_mid_m, float(draft_mid_m), float(trim_deg),
+        float(heel_deg))
+    return {
+        "draft_mid_m": float(draft_mid_m),
+        "trim_deg": float(trim_deg),
+        "heel_deg": float(heel_deg),
+        "volume_m3": float(volume),
+        "lcb_m": float(xb),
+        "vcb_m": float(zb),
+        # a single path carries no two-path residual: -1 signals "not
+        # measured" rather than fabricating a zero difference
+        "volume_rel_diff": -1.0,
+        "tcb_m": float(yb),
+        "lcb_pct": float((xb - lpp / 2.0) / lpp * 100.0),
+        "source": "b2_heel_trim_sections",
+        "declaration": (
+            "heeled buoyancy from the Stage 3.1 B2 per-station clip "
+            "(the attitude chain's geometric clip declares heel = 0 "
+            "only, so a two-path residual is not available here and "
+            "is reported as -1); the workbench displays it, it never "
+            "recomputes."),
+    }
+
+
+def _gui_arrangement(query: dict, snapshot, table):
+    """Resolve the compartment arrangement for the 3D overlay.
+
+    '' (no query source) -> the declared default bulk-carrier scheme
+    (so a hull registered without a task book still shows its tanks);
+    ``compartments=<path>`` -> that light compartment YAML.  The task
+    book route is deliberately NOT offered here: the GUI only reads
+    files the caller named explicitly, and a task book carries the
+    whole design chain, not a compartment list.
+    """
+    from .arrangement import (
+        arrangement_from_compartments_block,
+        default_bulk_carrier_arrangement,
+    )
+
+    top_wl = float(np.max(table.waterlines))
+    path = (query.get("compartments") or [""])[0]
+    if path:
+        text = Path(path).expanduser().read_text(encoding="utf-8")
+        import yaml  # local import: the GUI may run without the extra
+
+        data = yaml.safe_load(text) or {}
+        return arrangement_from_compartments_block(
+            data, lpp_m=snapshot.lpp_m, depth_m=top_wl,
+            beam_m=snapshot.beam_m)
+    return default_bulk_carrier_arrangement(
+        snapshot.lpp_m, top_wl, snapshot.beam_m)
+
+
+def _resolved_bounds_for_gui(comp, table) -> dict | None:
+    """The compartment's metre bounds, validated against the hull
+    envelope; a box that cannot resolve is skipped (not drawn) rather
+    than drawn wrong."""
+    from .compartments import _resolved_bounds
+
+    try:
+        return _resolved_bounds(
+            comp, float(table.stations[-1]), float(table.beam),
+            float(np.max(table.waterlines)))
+    except SpecValidationError:
+        return None
 
 
 class GuiServer:
@@ -459,20 +553,31 @@ class _GuiHandler(BaseHTTPRequestHandler):
                 doc["teaching"] = TEACHING_NOTES["hull-lines"]
             self._send_json(doc)
         elif action == "attitude":
-            # the workbench's TRIM slider: the tilted-waterline teaching
-            # moment (拖纵倾看船头翘起/下沉) - numbers from the whitelisted
-            # two-path chain, GUI never recomputes
+            # the workbench's TRIM + HEEL sliders: the tilted-waterline
+            # teaching moment (拖纵倾看船头翘起/下沉、拖横倾看船歪).
+            # DECLARED: with heel = 0 the numbers come from the proven
+            # two-path attitude chain (unchanged); with heel != 0 they
+            # come from the Stage 3.1 B2 section machinery, which is the
+            # whitelisted chain that actually carries heel (attitude's
+            # geometric clip declares heel = 0 only).
             query = self._query()
             table = ws.table(hull_id)
-            att = Attitude(
-                draft_mid_m=float(query.get("draft", snapshot.draft_m)),
-                trim_deg=float(query.get("trim", 0.0)))
+            draft = float(query.get("draft", snapshot.draft_m))
+            trim = float(query.get("trim", 0.0))
+            heel = float(query.get("heel", 0.0))
+            att = Attitude(draft_mid_m=draft, trim_deg=trim)
             x_mid = float(table.lpp) / 2.0
-            mesh, _v, _f = self.server_ref.hull_bundle(hull_id, table)
-            buoy = buoyancy_at_attitude(mesh, att, x_mid_m=x_mid)
+            if abs(heel) < 1e-12:
+                mesh, _v, _f = self.server_ref.hull_bundle(hull_id, table)
+                buoy = buoyancy_at_attitude(mesh, att, x_mid_m=x_mid)
+                buoy_doc = buoy.to_dict()
+                buoy_doc["source"] = "two_path_attitude_chain"
+            else:
+                buoy_doc = _heeled_buoyancy(table, draft, trim, heel,
+                                            x_mid)
             doc = {"ok": True,
-                   "attitude": att.to_dict(),
-                   "buoyancy": buoy.to_dict(),
+                   "attitude": {**att.to_dict(), "heel_deg": heel},
+                   "buoyancy": buoy_doc,
                    "snapshot": snapshot.to_dict()}
             if query.get("mode") == "teaching":
                 doc["teaching"] = TEACHING_NOTES["hull-attitude"]
@@ -523,11 +628,58 @@ class _GuiHandler(BaseHTTPRequestHandler):
                 "flat": [[list(p) for p in row]
                          for row in report.unfolded],
             })
+        elif action == "compartments":
+            # Stage 3.7: the declared compartment boxes as translucent
+            # 3D solids.  The geometry is the ARRANGEMENT module's
+            # declared boxes (name/kind/bounds) - a schematic, exactly
+            # what the loading and damage chains consume; the boxes are
+            # NOT clipped to the hull here (that is compartments.py's
+            # capacity job, and the schematic is the right draw for a
+            # "where are the tanks" overlay).
+            query = self._query()
+            table = ws.table(hull_id)
+            try:
+                arrangement = _gui_arrangement(query, snapshot, table)
+            except (SpecValidationError, OSError) as error:
+                raise _ApiError(
+                    "compartments", query.get("compartments", ""),
+                    "a readable compartment YAML path",
+                    f"the arrangement could not be resolved: {error}") \
+                    from error
+            if arrangement is None:
+                self._send_json({
+                    "ok": True, "hull_id": hull_id, "compartments": [],
+                    "source": "none",
+                    "note": ("no arrangement declared for this hull; "
+                             "pass ?compartments=<yaml path> or register "
+                             "a task book with an arrangement block"),
+                })
+                return
+            boxes = []
+            for c in arrangement.compartments:
+                b = _resolved_bounds_for_gui(c, table)
+                if b is None:
+                    continue
+                boxes.append({
+                    "name": c.name,
+                    "kind": c.kind,
+                    "bounds_m": b,
+                })
+            self._send_json({
+                "ok": True, "hull_id": hull_id,
+                "compartments": boxes,
+                "source": getattr(arrangement, "source", "declared"),
+                "declaration": ("declared schematic boxes (the "
+                                "arrangement module's geometry), not "
+                                "hull-clipped net capacity - the "
+                                "capacity chain lives in the loading "
+                                "and damage tools"),
+            })
         else:
             raise _ApiError(
                 "route", rest,
                 "a hull handle optionally followed by /lines, "
-                "/hydrostatics or /unfold",
+                "/hydrostatics, /unfold or /compartments",
                 "unknown hull route.")
 
     # ------------------------------------------------------------- SSE

@@ -42,3 +42,8 @@ _commit_*.txt
 _release_*.md
 _probe_*.py
 _probe_gui/
+
+# 本地台账（GUI/CLI 运行时产物，不是源）
+.openhull_workspace.json
+.openhull_models.json
+openhull_out/

@@ -233,3 +233,129 @@ def test_cli_gui_command_is_registered(capsys):
         cli.main(["gui", "--help"])
     assert ei.value.code == 0
     assert "--no-browser" in capsys.readouterr().out
+
+
+# ------------------------- Stage 3.7: heel slider + compartment overlay
+
+
+def test_g7_heel_zero_keeps_the_two_path_chain(rig):
+    """heel = 0 must reproduce the PROVEN two-path attitude chain
+    exactly (the slider's rest position changes nothing)."""
+    doc = json.loads(_get(
+        f"{rig.url}/api/hull/s60/attitude?draft=10&trim=0&heel=0"))
+    b = doc["buoyancy"]
+    assert b["source"] == "two_path_attitude_chain"
+    assert b["volume_rel_diff"] >= 0.0          # a real two-path number
+    assert doc["attitude"]["heel_deg"] == 0.0
+
+
+def test_g8_heel_reads_the_b2_chain_and_shifts_tcb(rig):
+    """A heeled attitude reads the Stage 3.1 B2 section chain; a
+    wall-sided hull keeps its displaced volume while the buoyancy
+    centre slides toward the immersed side by BM·tan(heel)."""
+    doc = json.loads(_get(
+        f"{rig.url}/api/hull/s60/attitude?draft=10&trim=0&heel=10"))
+    b = doc["buoyancy"]
+    assert b["source"] == "b2_heel_trim_sections"
+    # no two-path residual exists on a single path: declared as -1
+    assert b["volume_rel_diff"] == -1.0
+    assert b["volume_m3"] > 0.0
+    # the transverse centre moved off the centreline (positive = the
+    # immersed starboard side for a positive heel)
+    assert b["tcb_m"] > 0.0
+    # mirror symmetry of the same attitude
+    doc2 = json.loads(_get(
+        f"{rig.url}/api/hull/s60/attitude?draft=10&trim=0&heel=-10"))
+    b2 = doc2["buoyancy"]
+    assert b2["volume_m3"] == pytest.approx(b["volume_m3"], rel=1e-12)
+    assert b2["tcb_m"] == pytest.approx(-b["tcb_m"], abs=1e-12)
+
+
+def test_g9_heel_beyond_the_band_refuses_with_four_elements(rig):
+    body = _get(f"{rig.url}/api/hull/s60/attitude?draft=10&heel=85",
+                expect_error=True)
+    doc = json.loads(body)
+    assert doc["ok"] is False
+    err = doc["error"]
+    assert err["field"] == "heel"
+    assert "80" in str(err["allowed"])
+
+
+def test_g10_compartments_overlay_lists_declared_boxes(rig):
+    """The overlay endpoint returns the declared arrangement boxes (the
+    schematic the loading/damage chains consume) with metre bounds."""
+    doc = json.loads(_get(f"{rig.url}/api/hull/s60/compartments"))
+    assert doc["ok"] is True
+    boxes = doc["compartments"]
+    assert len(boxes) > 0
+    for b in boxes:
+        assert set(b["bounds_m"]) == {
+            "x0_m", "x1_m", "y0_m", "y1_m", "z0_m", "z1_m"}
+        bb = b["bounds_m"]
+        assert bb["x1_m"] > bb["x0_m"]
+        assert bb["z1_m"] > bb["z0_m"]
+        assert b["kind"] in ("hold", "machinery", "tank", "peak", "void")
+
+
+def test_g11_the_workbench_rotates_the_hull_not_just_the_water():
+    """Stage 3.7 review-of-render find: the first version tilted the
+    WATER by heel and never rotated the hull, so the ship looked
+    upright at any heel (measured: zero canvas change between heel 0
+    and heel 25).  The fix rotates the rigid ship (hull + wireframe +
+    compartment overlay) about its longitudinal axis while the sea
+    stays level.  A JS render path cannot be asserted from pytest, so
+    this pins the source contract that produced the fix."""
+    from pathlib import Path
+
+    src = Path(__file__).resolve().parent.parent / "src" / "openhull" \
+        / "gui_static" / "app.js"
+    js = src.read_text(encoding="utf-8")
+    # the heel belongs to the SHIP, not the water plane
+    assert "function applyHeel(" in js
+    for target in ("state.hullGroup", "state.hullWire", "state.compGroup"):
+        assert target in js.split("function applyHeel(")[1][:400], target
+    # the water's own tilt must be trim-only (a level sea, a heeling
+    # ship): slice the showWater body up to its closing brace
+    body = js.split("function showWater(", 1)[1]
+    nl = chr(10)
+    end = body.find(nl + "}")
+    water = body[:end] if end > 0 else body
+    assert "Math.tan(((heelDeg" not in water, "the sea must not heel"
+    assert "Math.tan(((trimDeg" in water, "the sea still trims"
+    # and the heel must be applied on every water refresh (the slider path)
+    assert "applyHeel(heelDeg)" in water
+
+
+def test_g12_the_studio_lighting_actually_models_the_hull():
+    """Stage 3.7 lighting round: measured on the shipped build, 79 % of
+    the hull's pixels sat below luminance 25 against a 5-22 backdrop -
+    the ship read as a black cut-out with one thin specular ribbon.
+    A JS render rig cannot be pixel-tested from pytest, so this pins
+    the SOURCE decisions that fixed it:
+
+    * a broad softbox environment (the single narrow strip was the
+      cause: a large low-curvature hull needs wide sources);
+    * enough exposure that ACES does not crush the mid-tones;
+    * a dome ground term bright enough to light the downward-facing
+      bilge (the lower half measured 54 % dark against 29 % up top)."""
+    from pathlib import Path
+
+    js = (Path(__file__).resolve().parent.parent / "src" / "openhull"
+          / "gui_static" / "app.js").read_text(encoding="utf-8")
+
+    env = js.split("function buildStudioEnv(", 1)[1].split("\n}", 1)[0]
+    # at least four soft sources, and none of them a hairline strip
+    assert env.count("new THREE.Mesh(") >= 4
+    for narrow in ("PlaneGeometry(34, 5)", "PlaneGeometry(30, 5)",
+                   "PlaneGeometry(26, 6)"):
+        assert narrow not in env, f"narrow strip returned: {narrow}"
+    # a big overhead key softbox
+    assert "PlaneGeometry(46, 26)" in env
+
+    init = js.split("function init3d(", 1)[1].split("\n}", 1)[0]
+    exposure = float(init.split("toneMappingExposure = ")[1].split(";")[0])
+    assert exposure >= 1.7, exposure
+    # the hemisphere light's GROUND colour must carry real value
+    hemi = init.split("new THREE.HemisphereLight(")[1].split(")")[0]
+    ground_hex = int(hemi.split("0x")[2][:6], 16)
+    assert ground_hex >= 0x50, hex(ground_hex)

@@ -762,6 +762,199 @@ def tool_hull_iges(
     return _payload(run, artifacts=artifacts)
 
 
+def _write_condition(condition_yaml: str, tmp: str) -> str:
+    """Write a caller-supplied condition YAML into the call's temp dir.
+
+    The loading/damage tools take the condition as TEXT (an agent has
+    no filesystem of its own to point at); the CLI reads a PATH, so the
+    text lands in the call's temp dir and dies with it.  An empty text
+    is refused by the CLI's own contract, not silently invented here.
+    """
+    path = Path(tmp) / "condition.yaml"
+    path.write_text(condition_yaml, encoding="utf-8", newline="\n")
+    return str(path)
+
+
+def tool_hull_kn(
+    hull_id: str,
+    displacements: str,
+    depth_m: float,
+    angles: str = "",
+    volume_tol: float = 1e-3,
+    csv_dir: str = "",
+    workspace: str = "",
+    timeout_s: int = _DEFAULT_TIMEOUT_S["hull"],
+) -> str:
+    """KN cross curves (KG-independent shape ordinates) for a hull.
+
+    ``displacements``: comma-separated displacements in tonnes (at
+    least two distinct values).  ``angles``: comma-separated heel
+    angles in degrees 0 < a <= 80 (omit for the default grid).
+    ``depth_m``: moulded depth — the wall-sided closure height, the
+    same declared approximation the large-angle chain makes.  Output:
+    the KN matrix plus, per node, the assembled GZ = KN − KG·sin(phi)
+    re-read; TRIMMED KN is deliberately NOT offered (nonzero trim
+    breaks the classical assembly — trimmed GZ belongs to the loading
+    conditions' B2 balance).  Needs the same ``workspace`` ledger path
+    the hull was registered in.
+    """
+    argv = ["hull-kn", hull_id, "--displacements", displacements,
+            "--depth", str(depth_m), "--volume-tol", str(volume_tol)]
+    if angles:
+        argv += ["--angles", angles]
+    artifacts: dict[str, Path] = {}
+    if csv_dir:
+        out_dir = Path(csv_dir).expanduser()
+        out_dir.mkdir(parents=True, exist_ok=True)
+        csv_path = out_dir / f"kn_{hull_id}.csv"
+        argv += ["--csv", str(csv_path)]
+        artifacts["kn.csv"] = csv_path
+    with tempfile.TemporaryDirectory(prefix="openhull_mcp_kn_") as tmp:
+        ws_path = _workspace_arg(workspace, tmp)
+        argv += ["--workspace", ws_path]
+        run = _run_cli(argv, cwd=Path(tmp), timeout_s=timeout_s)
+    return _payload(run, artifacts=artifacts)
+
+
+def tool_hull_loading(
+    hull_id: str,
+    condition_yaml: str,
+    compartments_yaml: str = "",
+    depth_m: float = 0.0,
+    workspace: str = "",
+    timeout_s: int = _DEFAULT_TIMEOUT_S["hull"],
+) -> str:
+    """Assemble one standard loading condition and report its attitude.
+
+    ``condition_yaml``: the light condition as YAML TEXT (name /
+    lightship{weight_t, lcg_m, vcg_m[, tcg_m]} / items[{compartment,
+    fill_ratio[, density_t_m3]}]) — written to the call's temp dir and
+    read by the loading chain.  ``compartments_yaml``: optional light
+    compartment file text (the task-book arrangement block's fields);
+    omit to use the declared default bulk-carrier scheme.  Output: the
+    assembled displacement / centres, the B2 balanced attitude, the
+    corrected initial-stability summary (Eq. 4-38 with free surfaces)
+    and the capacity table the fill ratios were inverted against.
+    ``depth_m`` > 0 declares the wall-sided closure height.  Needs the
+    same ``workspace`` ledger path the hull was registered in.
+    """
+    artifacts: dict[str, Path] = {}
+    with tempfile.TemporaryDirectory(prefix="openhull_mcp_load_") as tmp:
+        ws_path = _workspace_arg(workspace, tmp)
+        argv = ["hull-loading", hull_id,
+                "--condition", _write_condition(condition_yaml, tmp),
+                "--workspace", ws_path]
+        if compartments_yaml:
+            comp_path = Path(tmp) / "compartments.yaml"
+            comp_path.write_text(compartments_yaml, encoding="utf-8",
+                                 newline="\n")
+            argv += ["--compartments", str(comp_path)]
+        if depth_m > 0.0:
+            argv += ["--depth", str(depth_m)]
+        run = _run_cli(argv, cwd=Path(tmp), timeout_s=timeout_s)
+    return _payload(run, artifacts=artifacts)
+
+
+def tool_hull_damage(
+    hull_id: str,
+    condition_yaml: str,
+    damage: str,
+    compartments_yaml: str = "",
+    angles: str = "",
+    depth_m: float = 0.0,
+    workspace: str = "",
+    timeout_s: int = _DEFAULT_TIMEOUT_S["hull"],
+) -> str:
+    """Deterministic damage stability (lost buoyancy) on a condition.
+
+    ``damage``: the breach grammar — comma-separated
+    ``Name[=mu][@S]``, where ``Name`` is a declared compartment, ``mu``
+    overrides the Table 6-1 kind permeability (0 <= mu <= 1; mu = 0 is
+    the already-full liquid space) and ``@S`` floods the starboard
+    slice alone (wing boxes only; the default ``@PS`` mirrors the pair).
+    Output: the damaged equilibrium (fixed displacement), the residual
+    GZ curve reported RESTORING-POSITIVE along the injury side (its
+    reported equilibrium IS the curve's zero), and the deterministic
+    criteria checks (GM >= 0.05 m, heel 7/12 deg, residual GZ >= 0.10 m
+    over >= 15 deg, area >= 0.015 m·rad).  DECLARED v1 boundaries: no
+    probabilistic SOLAS 2009, instantaneous flooding, no down-flooding
+    angle (the area runs to the vanishing angle, flagged
+    ``range_truncated_at_grid_edge`` when the grid ends first), the
+    margin-line criterion reported as residual freeboard to the deck
+    line.  Needs the same ``workspace`` ledger path.
+    """
+    with tempfile.TemporaryDirectory(prefix="openhull_mcp_dmg_") as tmp:
+        ws_path = _workspace_arg(workspace, tmp)
+        argv = ["hull-damage", hull_id,
+                "--condition", _write_condition(condition_yaml, tmp),
+                "--damage", damage, "--workspace", ws_path]
+        if compartments_yaml:
+            comp_path = Path(tmp) / "compartments.yaml"
+            comp_path.write_text(compartments_yaml, encoding="utf-8",
+                                 newline="\n")
+            argv += ["--compartments", str(comp_path)]
+        if angles:
+            argv += ["--angles", angles]
+        if depth_m > 0.0:
+            argv += ["--depth", str(depth_m)]
+        run = _run_cli(argv, cwd=Path(tmp), timeout_s=timeout_s)
+    return _payload(run)
+
+
+def tool_hull_strength(
+    hull_id: str,
+    weight_kn: float,
+    cb: float,
+    section_modulus_deck_m3: float,
+    section_modulus_keel_m3: float,
+    draft_m: float = 0.0,
+    xg_m: float = 0.0,
+    full_form: bool = False,
+    material_k: float = 1.0,
+    density: float = 1.025,
+    workspace: str = "",
+    timeout_s: int = _DEFAULT_TIMEOUT_S["hull"],
+) -> str:
+    """Longitudinal strength: still-water girder + rule wave bending.
+
+    ``weight_kn``: the total weight to distribute along the girder
+    (kN).  ``cb``: the block coefficient the RULE formulas use (floored
+    at 0.60).  ``section_modulus_deck_m3`` /
+    ``section_modulus_keel_m3``: the midship section moduli in m^3.
+    ``draft_m``: even-keel draft (0 = the ledger snapshot's design
+    draft).  ``xg_m``: LCG offset from midship, POSITIVE toward the
+    BOW.  ``full_form``: the full-form trapezoid midbody (b = 1.174)
+    instead of the thin form (b = 1.195).  ``material_k``: the material
+    conversion K (1.0 mild steel, 0.78 at 315 N/mm2, 0.72 at 355,
+    0.68 at 390).  Output: the still-water weight/buoyancy/load/shear/
+    moment curves with their closure residuals, the IACS/CCS rule wave
+    moment and shear, and the deck-hogging / keel-sagging stress
+    verdicts against [sigma] = 175/K midship, 125/K at the ends.
+
+    Two declarations the caller must respect: (1) the wave load is the
+    RULE route ONLY — the classical trochoidal static-wave route is a
+    teaching equivalent that differs by a factor 1.62 on a measured
+    ship, so the two are never mixed; (2) the girder closes only when
+    the declared weight matches the buoyancy AND the LCG sits on the
+    LCB — a mismatched call reports the residuals, it does not hide
+    them.  Needs the same ``workspace`` ledger path.
+    """
+    with tempfile.TemporaryDirectory(prefix="openhull_mcp_str_") as tmp:
+        ws_path = _workspace_arg(workspace, tmp)
+        argv = ["hull-strength", hull_id,
+                "--weight", str(weight_kn), "--cb", str(cb),
+                "--modulus-deck", str(section_modulus_deck_m3),
+                "--modulus-keel", str(section_modulus_keel_m3),
+                "--xg", str(xg_m), "--material-k", str(material_k),
+                "--density", str(density), "--workspace", ws_path]
+        if draft_m > 0.0:
+            argv += ["--draft", str(draft_m)]
+        if full_form:
+            argv += ["--full-form"]
+        run = _run_cli(argv, cwd=Path(tmp), timeout_s=timeout_s)
+    return _payload(run)
+
+
 def taskbook_template_text() -> str:
     """Return the packaged task book template (JBC-anchored example).
 
@@ -814,6 +1007,19 @@ def build_server():
             "openhull_hull_unfold flattens one shell panel "
             "(developability gated - a doubly-curved panel refuses "
             "with its measured drift) and delivers the 1:1 plate DXF. "
+            "Stage 3 adds the engineering deeper water: "
+            "openhull_hull_kn gives KN cross curves (KG-independent "
+            "shape ordinates); openhull_hull_loading assembles a "
+            "declared loading condition and reports the balanced "
+            "attitude plus the corrected initial-stability summary; "
+            "openhull_hull_damage runs the deterministic lost-buoyancy "
+            "damage case (residual GZ reported restoring-positive along "
+            "the injury side, its equilibrium IS the curve's zero) "
+            "with the statutory criteria checks; openhull_hull_strength "
+            "returns the still-water and IACS/CCS rule-wave shear / "
+            "bending with the deck and keel stress verdicts (the "
+            "trochoidal static-wave route is a teaching equivalent that "
+            "differs by a factor 1.62 and is never mixed in). " +
             "The toolchain "
             "refuses out-of-applicability inputs with a stated reason — "
             "never bypass a refusal by editing the guard; fix the task "
@@ -838,6 +1044,10 @@ def build_server():
         (tool_hull_model, "openhull_hull_model"),
         (tool_hull_ffd, "openhull_hull_ffd"),
         (tool_hull_unfold, "openhull_hull_unfold"),
+        (tool_hull_kn, "openhull_hull_kn"),
+        (tool_hull_loading, "openhull_hull_loading"),
+        (tool_hull_damage, "openhull_hull_damage"),
+        (tool_hull_strength, "openhull_hull_strength"),
     ):
         mcp.tool(name=name)(fn)
     mcp.resource("openhull://taskbook-template")(taskbook_template_text)

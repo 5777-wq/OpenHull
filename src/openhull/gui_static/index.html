@@ -123,12 +123,15 @@
 
     <section class="panel-section" id="trimSection">
       <div class="section-head">
-        <h2>带纵倾浮态</h2>
+        <h2>带纵倾 / 横倾浮态</h2>
         <span id="trimLabel" class="val-pill">0.0°</span>
       </div>
       <label class="slider-label" for="trimSlider">纵倾角（正值=艏倾，±3° 内）</label>
       <input type="range" id="trimSlider" min="-30" max="30" value="0">
       <div class="range-scale"><span>-3.0° 艉倾</span><span>0° 正浮</span><span>+3.0° 艏倾</span></div>
+      <label class="slider-label" for="heelSlider">横倾角（正值=向右舷倾，±30° 内）</label>
+      <input type="range" id="heelSlider" min="-300" max="300" value="0">
+      <div class="range-scale"><span>-30° 左倾</span><span>0° 正浮</span><span>+30° 右倾</span></div>
       <table id="trimTable" class="data-table"></table>
     </section>
 
