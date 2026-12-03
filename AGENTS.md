@@ -1082,6 +1082,70 @@ core dependency — plan task "lines-plan quick win", owner-approved
   sub-agents stalled). If a future page-render check disputes any
   breakpoint, this section is amended first, the code second.
 
+**Manoeuvrability — the Nomoto first-order response and its K/T indices**
+- Source: Sheng Zhenbang & Liu Yingzhong, *Ship Theory* vol. 2 (2nd
+  ed.), Part 4 chapter 2 ("船舶操纵"), book pp. 287–293 — PAGE-VERIFIED
+  2026-12-03 against the typeset PDF (not the OCR): the equations below
+  were read directly from rendered page images.
+- Eq.(2-4)/(2-11): the linear hydrodynamic model,
+  m(u̇ − vr) = X, m(v̇ + ur) = Y, Izz·ṙ = N, linearised to first order
+  in the perturbation velocities with the hydrodynamic derivatives
+  Yv̇, Yv, Yr, Yṙ, Nv̇, Nv, Nr, Nṙ, Yδ, Nδ.
+- Eq.(2-13): the second-order KT equation
+  T1·T2·r̈ + (T1+T2)·ṙ + r = K·T3·δ̇ + K·δ.
+- Eq.(2-14): `T1T2`, `T1+T2`, `T3` and `K` expressed through the
+  hydrodynamic derivatives — the explicit link between the derivative
+  model and the response model:
+    T1T2   = [(m−Yv̇)(Izz−Nṙ) − Yṙ·Nv̇] / [Yv·Nr + Nv(mu1−Yr)]
+    T1+T2  = [−Nr(m−Yv̇) − (Izz−Nṙ)Yv − YṙNv̇ + (mu1−Yr)Nv̇]
+             / [Yv·Nr + Nv(mu1−Yr)]
+    T3     = [Yδ·Nv̇ + Nδ(m−Yv̇)] / [Yδ·Nv̇ − Nδ·Yv̇]
+    K      = [Yδ·Nv̇ − Nδ·Yv̇] / [Yv·Nr + Nv(mu1−Yr)]
+- Eq.(2-15): the Nomoto first-order model `T·ṙ + r = K·δ`, with
+  `T = T1 + T2 − T3`.
+- Eq.(2-16)/(2-17): the physical reading `I·ṙ + N·r = M·δ`, hence
+  **T = I/N** (inertia over damping) and **K = M/N** (rudder yaw
+  moment over damping).
+- Eq.(2-33): the step-response solution `r = K·δ·(1 − e^(−t/T))`.
+- Eq.(2-34): the steady turning rate `rc = K·δ`.
+- Eq.(2-35): the steady turning diameter `D = 2·Vc/rc = 2·Vc/(K·δ)`.
+- Eq.(2-36): the non-dimensional indices **K′ = K·L/V0** and
+  **T′ = T·V0/L**.
+- Eq.(2-38): the heading angle after a step `ψ = Kδt + KδT·e^(−t/T) − KδT`.
+- Eq.(2-40): after the transient `ψ = Kδ(t − T)`.
+- Eq.(2-41): the unit-rudder heading response
+  `ψ/δ = K(t + T·e^(−t/T) − T)`.
+- Table 2-2 (book p.293), the typical K′/T′ bands used as the
+  plausibility referee: full-load cargo ship L 100–160 m, K′ 1.2–2.0,
+  T′ 1.5–2.5; full-load tanker L 150–250 m, K′ 1.7–3.0, T′ 3–6;
+  whale catcher L 57 m, K′ 1.30, T′ 0.80 (15°/15° zig-zag); patrol
+  boat L 51.5 m, K′ 1.70, T′ 1.6.
+- Ellipsoid reference values for the acceleration derivatives
+  (book p.292): for a body idealised as a triaxial ellipsoid
+  L×B×2d, `Ẏv ≈ −(0.9 … 1.0)·m` and `Ṅr ≈ −(0.7 … 1.0)·Izz` as L/B
+  goes 5 → ∞.  Declared as an ORDER-OF-MAGNITUDE aid, not a design
+  value: the source itself presents it as a theoretical limiting case.
+- **DECLARED SCOPE BOUNDARY — and it is the whole point of this
+  entry.** The book states (p.293) that the response-model parameters
+  "一般通过实船或自航模试验来确定，而不必通过水动力导数来计算"
+  — i.e. K and T are normally MEASURED. It prints NO empirical
+  regression for them on the hull's principal dimensions. This module
+  therefore does NOT pretend to predict K/T for a hull it has not
+  been given derivatives for. What it implements is:
+    (a) the forward chain — given the ten hydrodynamic derivatives,
+        compute K, T, T1, T2, T3 by Eq.(2-14) and the response curves
+        by Eqs.(2-33)/(2-35)/(2-38)/(2-41);
+    (b) the inverse chain — given measured K and T (from a trial),
+        produce the response curves, the turning diameter and the
+        non-dimensional K′/T′ with a Table 2-2 plausibility verdict;
+    (c) an explicit refusal when asked to invent K/T from L, B, T
+        alone, naming the missing derivatives.
+  A Kijima / Clarke empirical regression is NOT implemented and NOT
+  whitelisted here: no page-verified source for it is on hand. Adding
+  one requires its own source entry first.
+- Owner approval: "接着开吧" (2026-12-03) — Stage 3 last item, the
+  manoeuvrability half; whitelist amended before implementation.
+
 **Adding a formula:** propose the source, owner approves, this section is
 amended first, implementation second. A formula without a whitelisted
 source must not be merged.
