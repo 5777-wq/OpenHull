@@ -311,6 +311,90 @@ no page numbers from memory).
   charter's own anchor class); the JBC-band ±10–15 % row (planned-
   acceptance table) stays OPEN pending secured proceedings EFD tables
   — declared, not silently dropped.
+- **Transition-craft / planing-hull resistance — Mercier–Savitsky
+  regression (Stage 3 last item; transcription 2026-12-02,
+  PAGE-VERIFIED against the rendered scan).**  Source: Sheng Zhenbang
+  & Liu Yingzhong, *Ship Theory* vol. 1 (2nd ed.), section 9-2 §5
+  "应用回归分析法估算过渡型快艇的阻力", book p. 341 (rendered page
+  image read directly; every cell of Table 9-2 re-read at 4× zoom).
+  The book's own framing: Mercier & Savitsky regressed 118 model
+  resistance tests (UK NPL, Swedish SSPA, US series 62/63/64, Dutch
+  round-bilge) to cover the TRANSITIONAL regime and the pre-planing
+  part of planing hulls.
+  - Eq.(9-5), the 14-term unit-displacement total resistance:
+    R_t/Δ = A₁ + A₂X + A₄U + A₅W + A₆XZ + A₇XU + A₈XW + A₉ZU
+    + A₁₀ZW + A₁₅W² + A₁₈XW² + A₁₉ZX² + A₂₄UW² + A₂₇WU²
+    with X = ∇^(1/3)/L, Z = ∇/B³ (static load coefficient),
+    U = √(2·i_e) (half-entry angle), W = A_t/A_m.
+  - Table 9-2: all 14 coefficient rows × **eleven** Fr_∇ columns
+    (1.0 … 2.0 in 0.1), transcribed verbatim.  Standard condition
+    Δ = 45.45 t, water 15 °C — the printed A_i belong to it.
+  - Eq.(9-6), correction off the standard condition:
+    (R_t/Δ)_corr = (R_t/Δ)_std
+    + [(C'_f + ΔC_f) − C_f,std]·½·(S/∇^(2/3))·Fr_∇².
+  - Eq.(9-7): Re = Fr_∇·(L/∇^(1/3))·55.342×10⁶.
+  - Eq.(9-8a) regression / Eq.(9-8b) Marwood–Silverleaf, wet area:
+    S/∇^(2/3) = 2.262·√(L/∇^(1/3))·[1 + 0.046·B/T + 0.00287·(B/T)²];
+    S/∇^(2/3) = (L/∇^(1/3))²·(1.7·(B/L)·(T/B) + (B/L)·C_b).
+  - **Applicability, declared:** the source scopes this formula to
+    过渡型快艇 (Fr_∇ ≈ 1.0–3.0) and the pre-planing portion; true
+    planing (Fr_∇ > 3.0, §9-5) is described QUALITATIVELY only and
+    prints NO resistance formula — that regime is OUT OF SCOPE here
+    and must not be extrapolated into.
+  - **RESOLVED 2026-12-03 — the textbook table is the defective one.**
+    The primary source was obtained: **Mercier, J.A. & Savitsky, D.
+    (1973), "Resistance of Transom-Stern Craft in the Pre-Planing
+    Regime", Davidson Laboratory, Stevens Institute of Technology,
+    Report SIT-DL-73-1667 (DTIC AD-764 958)** — standard condition
+    Delta = 100 000 lb = 45.36 t, 15 C, 1947 ATTC / Schoenherr line.
+    Comparing the 2nd-edition transcription against it cell by cell
+    found **SEVEN literal misprints**, not three, and all of them are
+    glyph-level (transposition, dropped leading zero, `0.` printed as
+    `1.`, a `4` printed as `1`, a sign flip):
+
+        A1  @ 1.0    0.0467  -> 0.06473   digits transposed
+        A5  @ 1.0   -0.649   -> -0.06490  leading zero dropped (10x)
+        A6  @ 1.8   -1.1781  -> -0.17813  "0." printed as "1."
+        A7  @ 2.0    0.0165  -> 0.04645   "4" printed as "1"
+        A15 @ 1.8    1.1493  -> 0.14928   "0." printed as "1."
+        A19 @ 1.6   -1.1812  -> +1.18119  sign flipped
+        A19 @ 1.9    0.7841  -> 0.88414   digit error
+
+    Every remaining cell agrees to the last printed decimal (the book
+    prints four, the report five).
+  - **WHICH TABLE SHIPS, decided by measurement.**  Run through one
+    NPL-shaped hull (L/B 5.41, M = L/nabla^(1/3) = 6.5):
+    the textbook table gives a NEGATIVE R_t at Fr_∇ = 1.0, spikes at
+    1.8, and its second difference across 1.0..2.0 peaks at 0.1033;
+    the 1973 table gives all-positive, monotone values with a second
+    difference peaking at **0.0036** (a factor ~29 smoother).  The
+    module therefore RUNS the 1973 coefficients and records the seven
+    textbook values in `_BOOK_MISPRINTS` for traceability only.
+  - **INDEPENDENT REFEREE — figure 9-9, same abscissa both sides.**
+    The same chapter's figure 9-9 (book p. 338, "NPL 系列的剩余阻力
+    图谱", Marwood & Bailey round-bilge series, L/B = 5.41) was read
+    by PIXEL: axis calibration by least squares over the detected
+    gridlines (M(x) = 0.00505x + 2.568, checking x=777 -> 6.491 and
+    x=878 -> 7.001; R(y) = -0.0009949y + 1.166), curve crossings by
+    column scan just clear of each gridline.  The figure plots
+    RESIDUAL resistance R_r/Δ in kN/t; the regression returns TOTAL,
+    so the friction term is added back before comparing.  At M = 6.5
+    the 1973 coefficients land within **-3.3 % .. +1.6 %** of the
+    figure.  (A first attempt compared the two at DIFFERENT abscissae
+    and saw +15..26 %; that was a reading error, corrected here.)
+  - **EIGHTH printing defect — Eq.(9-7)'s constant.**  The page prints
+    Re = Fr_∇·(L/∇^(1/3))·**55.342×10⁶**.  Physically Re = V·L/ν with
+    V = Fr·√(g·∇^(1/3)) and L = M·∇^(1/3) gives the constant
+    = ∇^(2/3)·√g/ν = **3.30×10⁷** for the standard condition at 15 °C —
+    the printed value is high by √10.  Used AS PRINTED here (its effect
+    is confined to the Eq.(9-6) friction-correction term, a few percent
+    of the total) and flagged, not silently rescaled.
+  - **Geometry guard, declared:** the 118-model basis sits around
+    L/nabla^(1/3) 4.2..8.3, so the module REFUSES M outside 4..9 as
+    well as Fr_∇ outside 1..2, and refuses a non-positive fitted
+    resistance.
+  - Owner approval: "先开吧" (2026-12-02) — the Stage 3 last item;
+    whitelist amended before implementation.
 
 **Freeboard**
 - International Convention on Load Lines, 1966, as amended by the 1988

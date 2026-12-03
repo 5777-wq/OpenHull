@@ -121,6 +121,24 @@ RESISTANCE_ALGORITHMS: dict[str, ResistanceAlgorithmInfo] = {
         applicability="general merchant ships up to Fr 0.55",
         implemented=True,
     ),
+    "mercier_savitsky": ResistanceAlgorithmInfo(
+        algorithm_id="mercier_savitsky",
+        citation=(
+            "Mercier, J.A. & Savitsky, D. (1973), 'Resistance of "
+            "Transom-Stern Craft in the Pre-Planing Regime', Davidson "
+            "Laboratory report SIT-DL-73-1667 (DTIC AD-764 958) - "
+            "whitelisted and page-verified; implemented as the library "
+            "module openhull.mercier_savitsky (Stage 3 last item). "
+            "Cross-checked against Ship Theory vol.1 figure 9-9 (NPL "
+            "round-bilge series) to within -3.3 % .. +1.6 %"
+        ),
+        applicability=(
+            "transitional craft and the pre-planing part of a planing "
+            "hull, Fr_vol 1.0-2.0; true planing (Fr_vol > 3) refused, and "
+            "L/nabla^(1/3) outside 4-9 refused"
+        ),
+        implemented=True,
+    ),
 }
 
 
