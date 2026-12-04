@@ -19,7 +19,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 import html as _html
 import math
+import os
 from pathlib import Path
+import shutil
+import subprocess
+import tempfile
 from typing import Any, Sequence
 
 import numpy as np
@@ -39,7 +43,11 @@ __all__ = [
     "SHEET_SIZES_MM",
     "STANDARD_SCALES",
     "LinesSheetSpec",
+    "convert_dxf_to_dwg",
+    "dwg_converter_status",
+    "save_engineering_lines_dwg",
     "save_engineering_lines_dxf",
+    "save_engineering_lines_pdf",
     "save_engineering_lines_svg",
 ]
 
@@ -50,7 +58,7 @@ SHEET_SIZES_MM: dict[str, tuple[float, float]] = {
 }
 
 STANDARD_SCALES: tuple[int, ...] = (
-    50, 100, 150, 200, 250, 300, 400, 500, 600, 750, 1000, 1250, 1500, 2000,
+    50, 75, 100, 125, 150, 200, 250, 300, 400, 500, 600, 750, 1000, 1250, 1500, 2000,
 )
 
 _CAD_LAYERS: dict[str, tuple[int, str, float]] = {
@@ -178,9 +186,9 @@ def _pick_scale(
     sheet_h: float,
     scale_denom: int | None,
 ) -> tuple[int, float]:
-    # Margins: outer 10 mm, view gaps, bottom title-block band 44 mm
-    avail_w = sheet_w - 46.0
-    avail_h = sheet_h - 86.0
+    # Margins: left 28 mm (T-dimension room), gap 20 mm, right 16 mm, bottom title band 52 mm
+    avail_w = sheet_w - 64.0
+    avail_h = sheet_h - 92.0
     need_w_m = beam_m + lpp_m
     need_h_m = draft_m + beam_m / 2.0
 
@@ -248,21 +256,25 @@ def _plan_lines_sheet(
     sheer_w = lpp * scale
     sheer_h = z_max * scale
     half_h = half_b * scale
-    view_gap_x = 18.0
-    view_gap_y = 20.0
-    left_margin = 18.0
-    bottom_band = 54.0
+    view_gap_x = 20.0
+    view_gap_y = max(20.0, min(32.0, (H - 86.0 - (sheer_h + half_h)) * 0.25))
+    left_margin = 28.0
+    work_bot = 54.0
+    work_top = H - 18.0
+    total_h = half_h + view_gap_y + sheer_h + 12.0
+    extra_y = max(0.0, (work_top - work_bot - total_h) * 0.52)
 
-    half_y0 = bottom_band
+    half_y0 = work_bot + extra_y
     sheer_y0 = half_y0 + half_h + view_gap_y
-    if sheer_y0 + sheer_h > H - 22.0:
-        shift = (sheer_y0 + sheer_h) - (H - 22.0)
+    if sheer_y0 + sheer_h > H - 20.0:
+        shift = (sheer_y0 + sheer_h) - (H - 20.0)
         sheer_y0 -= shift
-        half_y0 = max(46.0, half_y0 - shift)
+        half_y0 = max(50.0, half_y0 - shift)
 
-    body_cx = left_margin + body_w * 0.5
+    extra_x = max(0.0, (W - 14.0 - (left_margin + body_w + view_gap_x + sheer_w)) * 0.45)
+    body_cx = left_margin + extra_x * 0.4 + body_w * 0.5
     body_y0 = sheer_y0  # exact horizontal Z-alignment with Sheer Plan!
-    sheer_x0 = left_margin + body_w + view_gap_x
+    sheer_x0 = body_cx + body_w * 0.5 + view_gap_x
     half_x0 = sheer_x0  # exact vertical X-alignment with Half-Breadth!
 
     primitives: dict[str, Any] = {
@@ -382,18 +394,27 @@ def _plan_lines_sheet(
             dashed = float(rec["value"]) > draft + 1e-4
             add_poly("WATERLINES", h_pts, dashed=dashed)
 
-    # 4. Overall dimension callouts (Lpp, B, T) + View headings
+    # 4. Overall dimension callouts (Lpp, B, T) + View headings + Corner Sheet Header
+    add_text("LABELS", f"{title[:48]}  |  NAVAL ARCHITECTURE LINES PLAN", 14.0, H - 15.5, size=3.2, align="left")
+    add_text("LABELS", f"SCALE 1:{denom}  ({sheet_key})", W - 14.0, H - 15.5, size=2.8, align="right")
+
     dim_y = half_y0 - 7.5
     add_line("DIMENSIONS", half_x0, dim_y, half_x0 + sheer_w, dim_y)
     add_line("DIMENSIONS", half_x0, dim_y - 2.0, half_x0, half_y0 - 1.0)
     add_line("DIMENSIONS", half_x0 + sheer_w, dim_y - 2.0, half_x0 + sheer_w, half_y0 - 1.0)
     add_text("LABELS", f"Lpp = {lpp:.2f} m", half_x0 + sheer_w * 0.5, dim_y + 1.2, size=2.3, align="center")
 
-    dim_bx = body_cx - half_b * scale - 6.0
+    dim_by = body_y0 - 7.5
+    add_line("DIMENSIONS", body_cx - half_b * scale, dim_by, body_cx + half_b * scale, dim_by)
+    add_line("DIMENSIONS", body_cx - half_b * scale, dim_by - 1.8, body_cx - half_b * scale, body_y0 - 1.0)
+    add_line("DIMENSIONS", body_cx + half_b * scale, dim_by - 1.8, body_cx + half_b * scale, body_y0 - 1.0)
+    add_text("LABELS", f"B = {beam:.2f} m", body_cx, dim_by + 1.2, size=2.2, align="center")
+
+    dim_bx = body_cx - half_b * scale - 5.0
     add_line("DIMENSIONS", dim_bx, body_y0, dim_bx, body_y0 + draft * scale)
-    add_line("DIMENSIONS", dim_bx - 1.8, body_y0, body_cx - half_b * scale, body_y0)
-    add_line("DIMENSIONS", dim_bx - 1.8, body_y0 + draft * scale, body_cx - half_b * scale, body_y0 + draft * scale)
-    add_text("LABELS", f"T={draft:.2f}m", dim_bx - 1.0, body_y0 + draft * scale * 0.5, size=2.1, align="right")
+    add_line("DIMENSIONS", dim_bx - 1.5, body_y0, body_cx - half_b * scale, body_y0)
+    add_line("DIMENSIONS", dim_bx - 1.5, body_y0 + draft * scale, body_cx - half_b * scale, body_y0 + draft * scale)
+    add_text("LABELS", f"T={draft:.2f}m", dim_bx - 1.2, body_y0 + draft * scale * 0.5, size=2.0, align="right")
 
     add_text("LABELS", "BODY PLAN (AFT LEFT / FORE RIGHT)", body_cx, body_y0 + sheer_h + 6.0, size=2.7, align="center")
     add_text("LABELS", "SHEER PLAN (BUTTOCKS & WATERLINES)", sheer_x0 + sheer_w * 0.5, sheer_y0 + sheer_h + 6.0, size=2.7, align="center")
@@ -537,4 +558,254 @@ def save_engineering_lines_svg(
         title=title,
         principals=p_info,
         layers=tuple(_CAD_LAYERS),
+    )
+
+
+def save_engineering_lines_pdf(
+    table: OffsetsTable | None,
+    path: str | Path,
+    *,
+    sheet: str = "A2",
+    scale_denom: int | None = None,
+    title: str = "OPENHULL LINES PLAN",
+    curves: Sequence[CutCurve] | dict[str, list[dict]] | None = None,
+    principals: dict[str, float] | None = None,
+) -> LinesSheetSpec:
+    """Export unified-scale ISO A3/A2/A1 printable vector PDF lines plan.
+
+    Uses Matplotlib's thread-safe object-oriented ``FigureCanvasPdf`` backend
+    directly (already a core dependency in ``pyproject.toml``) at exact
+    physical sheet dimensions in millimetres.
+    """
+    from matplotlib.backends.backend_pdf import FigureCanvasPdf
+    from matplotlib.figure import Figure
+    from matplotlib.lines import Line2D
+
+    prim, p_info = _plan_lines_sheet(
+        table, sheet=sheet, scale_denom=scale_denom,
+        title=title, curves=curves, principals=principals,
+    )
+    W, H = prim["width_mm"], prim["height_mm"]
+
+    fig = Figure(figsize=(W / 25.4, H / 25.4), dpi=300)
+    FigureCanvasPdf(fig)
+    fig.patch.set_facecolor("#ffffff")
+    ax = fig.add_axes([0.0, 0.0, 1.0, 1.0])
+    ax.set_xlim(0.0, W)
+    ax.set_ylim(0.0, H)
+    ax.set_facecolor("#ffffff")
+    ax.set_axis_off()
+
+    mm_to_pt = 72.0 / 25.4
+
+    for layer, x0, y0, x1, y1, dashed in prim["lines"]:
+        _, col, sw = _CAD_LAYERS[layer]
+        lw_pt = max(0.32, sw * mm_to_pt * 1.15)
+        ax.add_line(Line2D(
+            [x0, x1], [y0, y1],
+            color=col,
+            linewidth=lw_pt,
+            linestyle=(0, (5.0, 3.0)) if dashed else "-",
+            solid_capstyle="round",
+        ))
+
+    for layer, pts, closed, dashed in prim["polylines"]:
+        _, col, sw = _CAD_LAYERS[layer]
+        lw_pt = max(0.35, sw * mm_to_pt * 1.15)
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        if closed:
+            xs.append(pts[0][0])
+            ys.append(pts[0][1])
+        ax.add_line(Line2D(
+            xs, ys,
+            color=col,
+            linewidth=lw_pt,
+            linestyle=(0, (5.0, 3.0)) if dashed else "-",
+            solid_capstyle="round",
+            solid_joinstyle="round",
+        ))
+
+    for _layer, txt, x, y, size, align in prim["texts"]:
+        ax.text(
+            x, y, txt,
+            color="#111111",
+            fontsize=max(4.5, size * mm_to_pt * 0.92),
+            fontfamily="monospace",
+            ha=align if align in ("left", "center", "right") else "left",
+            va="baseline",
+        )
+
+    out_path = Path(path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(
+        str(out_path),
+        format="pdf",
+        metadata={
+            "Title": title,
+            "Creator": "OpenHull CAD Engine",
+            "Subject": f"Ship Lines Plan ({prim['sheet']} 1:{prim['scale_denom']})",
+        },
+    )
+    return LinesSheetSpec(
+        path=str(out_path.resolve()),
+        format="pdf",
+        sheet=prim["sheet"],
+        width_mm=W,
+        height_mm=H,
+        scale_denom=prim["scale_denom"],
+        scale_label=f"1:{prim['scale_denom']}",
+        aligned_views=True,
+        title=title,
+        principals=p_info,
+        layers=tuple(_CAD_LAYERS),
+    )
+
+
+def _find_dwg_converter() -> tuple[str, str] | None:
+    """Detect optional external DWG converter: ('oda', exe) or ('acad', exe)."""
+    env_bin = os.environ.get("OPENHULL_DWG_CONVERTER", "").strip()
+    if env_bin and Path(env_bin).is_file():
+        kind = "acad" if "accoreconsole" in Path(env_bin).name.lower() else "oda"
+        return (kind, env_bin)
+
+    try:
+        from ezdxf.addons import odafc
+
+        if odafc.is_installed():
+            exe = getattr(odafc, "win_exec_path", None) or "ODAFileConverter"
+            return ("odafc", str(exe))
+    except Exception:
+        pass
+
+    for candidate_name in ("ODAFileConverter", "ODAFileConverter.exe"):
+        found = shutil.which(candidate_name)
+        if found:
+            return ("oda", found)
+
+    acad_which = shutil.which("accoreconsole") or shutil.which("accoreconsole.exe")
+    if acad_which:
+        return ("acad", acad_which)
+
+    for root in (Path("C:/Program Files/Autodesk"), Path("C:/Program Files (x86)/Autodesk")):
+        if root.is_dir():
+            for match in sorted(root.glob("AutoCAD */accoreconsole.exe"), reverse=True):
+                if match.is_file():
+                    return ("acad", str(match))
+    return None
+
+
+def dwg_converter_status() -> dict[str, Any]:
+    """Report whether an external DWG converter is available on this host."""
+    hit = _find_dwg_converter()
+    if hit is None:
+        return {"available": False, "kind": None, "executable": None}
+    return {"available": True, "kind": hit[0], "executable": hit[1]}
+
+
+def convert_dxf_to_dwg(dxf_path: str | Path, dwg_path: str | Path) -> Path:
+    """Convert an existing DXF file to binary R2018 DWG via ODA/AutoCAD if installed."""
+    src_dxf = Path(dxf_path).resolve()
+    require(
+        src_dxf.is_file(),
+        "dxf_path", str(src_dxf), "an existing DXF file",
+        "DWG conversion requires an input DXF drawing on disk.",
+    )
+    hit = _find_dwg_converter()
+    if hit is None:
+        raise SpecValidationError(
+            "dwg_converter", None,
+            "ODA File Converter (ezdxf.addons.odafc) or Autodesk accoreconsole",
+            ".dwg is a proprietary binary CAD format; no licensed/external DWG converter "
+            "was found on this machine. Install free ODA File Converter (or set "
+            "OPENHULL_DWG_CONVERTER), or open the geometrically equivalent R2018 .dxf / "
+            "printable vector .pdf directly.",
+        )
+
+    out_dwg = Path(dwg_path).resolve()
+    out_dwg.parent.mkdir(parents=True, exist_ok=True)
+    kind, exe = hit
+
+    with tempfile.TemporaryDirectory(prefix="openhull_dwg_") as tmp:
+        tmp_dir = Path(tmp)
+        in_dir = tmp_dir / "in"
+        out_dir = tmp_dir / "out"
+        in_dir.mkdir()
+        out_dir.mkdir()
+        staged_dxf = in_dir / f"{out_dwg.stem}.dxf"
+        shutil.copy2(src_dxf, staged_dxf)
+
+        if kind == "odafc":
+            from ezdxf.addons import odafc
+
+            odafc.convert(str(staged_dxf), str(out_dwg), version="R2018")
+        elif kind == "oda":
+            proc = subprocess.run(
+                [exe, str(in_dir), str(out_dir), "ACAD2018", "DWG", "0", "1", staged_dxf.name],
+                capture_output=True, text=True, check=False, timeout=120,
+            )
+            produced = out_dir / f"{out_dwg.stem}.dwg"
+            if proc.returncode != 0 or not produced.is_file():
+                raise SpecValidationError(
+                    "dwg_converter", exe, "exit code 0 and generated .dwg output",
+                    f"ODA File Converter failed (rc={proc.returncode}): {proc.stderr[:300]}",
+                )
+            shutil.copy2(produced, out_dwg)
+        else:
+            scr = tmp_dir / "convert.scr"
+            staged_out = out_dir / f"{out_dwg.stem}.dwg"
+            scr.write_text(
+                f'_.DXFIN\n"{staged_dxf}"\n_.SAVEAS\n2018\n"{staged_out}"\n_.QUIT\n_Y\n',
+                encoding="utf-8",
+            )
+            proc = subprocess.run(
+                [exe, "/s", str(scr)],
+                capture_output=True, text=True, check=False, timeout=120,
+            )
+            if not staged_out.is_file():
+                raise SpecValidationError(
+                    "dwg_converter", exe, "generated .dwg output from accoreconsole",
+                    f"AutoCAD core console failed (rc={proc.returncode}): {proc.stderr[:300]}",
+                )
+            shutil.copy2(staged_out, out_dwg)
+
+    require(
+        out_dwg.is_file() and out_dwg.stat().st_size > 0,
+        "dwg_output", str(out_dwg), "non-empty binary .dwg file",
+        "DWG converter finished without producing a valid output file.",
+    )
+    return out_dwg
+
+
+def save_engineering_lines_dwg(
+    table: OffsetsTable | None,
+    path: str | Path,
+    *,
+    sheet: str = "A2",
+    scale_denom: int | None = None,
+    title: str = "OPENHULL LINES PLAN",
+    curves: Sequence[CutCurve] | dict[str, list[dict]] | None = None,
+    principals: dict[str, float] | None = None,
+) -> LinesSheetSpec:
+    """Export unified-scale ISO A3/A2/A1 engineering DWG (requires external converter)."""
+    out_dwg = Path(path)
+    with tempfile.TemporaryDirectory(prefix="openhull_lines_dwg_") as tmp:
+        dxf_tmp = Path(tmp) / f"{out_dwg.stem}.dxf"
+        spec = save_engineering_lines_dxf(
+            table, dxf_tmp, sheet=sheet, scale_denom=scale_denom,
+            title=title, curves=curves, principals=principals, dxf_version="R2018",
+        )
+        final_dwg = convert_dxf_to_dwg(dxf_tmp, out_dwg)
+    return LinesSheetSpec(
+        path=str(final_dwg),
+        format="dwg",
+        sheet=spec.sheet,
+        width_mm=spec.width_mm,
+        height_mm=spec.height_mm,
+        scale_denom=spec.scale_denom,
+        scale_label=spec.scale_label,
+        aligned_views=True,
+        title=spec.title,
+        principals=spec.principals,
+        layers=spec.layers,
     )
