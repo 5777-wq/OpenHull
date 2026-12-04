@@ -58,7 +58,7 @@ SHEET_SIZES_MM: dict[str, tuple[float, float]] = {
 }
 
 STANDARD_SCALES: tuple[int, ...] = (
-    50, 75, 100, 125, 150, 200, 250, 300, 400, 500, 600, 750, 1000, 1250, 1500, 2000,
+    25, 40, 50, 60, 75, 80, 100, 120, 125, 150, 175, 200, 225, 250, 300, 350, 400, 500, 600, 750, 1000, 1250, 1500, 2000,
 )
 
 _CAD_LAYERS: dict[str, tuple[int, str, float]] = {
@@ -69,7 +69,7 @@ _CAD_LAYERS: dict[str, tuple[int, str, float]] = {
     "GRID": (253, "#cbd5e1", 0.16),
     "DIMENSIONS": (3, "#334155", 0.22),
     "DWL": (5, "#0369a1", 0.45),
-    "DECK": (7, "#0f172a", 0.32),
+    "DECK": (7, "#0f172a", 0.42),
     "SECTIONS": (7, "#111827", 0.30),
     "WATERLINES": (7, "#0f766e", 0.26),
     "BUTTOCKS": (7, "#b45309", 0.26),
@@ -116,7 +116,7 @@ def _default_curves_for_table(table: OffsetsTable) -> dict[str, list[dict]]:
     z_top = float(table.waterlines[-1])
     st_fracs = (0.01, 0.05, 0.10, 0.20, 0.30, 0.40, 0.50, 0.60, 0.70, 0.80, 0.90, 0.95, 0.99)
     wl_fracs = (0.05, 0.20, 0.40, 0.60, 0.80, 0.995)
-    bt_fracs = (0.20, 0.45, 0.70, 0.90)
+    bt_fracs = (0.005, 0.20, 0.45, 0.70, 0.90)
     dg_fracs = (0.35, 0.65)
     tokens = (
         [f"station@{lpp * f:.3f}" for f in st_fracs]
@@ -127,6 +127,134 @@ def _default_curves_for_table(table: OffsetsTable) -> dict[str, list[dict]]:
     planes = parse_plane_spec(",".join(tokens), table)
     mesh = skin_mesh(fit_offsets_surface(table), nu=120, nv=48)
     return curves_for_drawing(cut_all(mesh, planes, mirror=True))
+
+
+def _extract_profile_and_deck(
+    table: OffsetsTable | None,
+    grouped: dict[str, list[dict]],
+    lpp: float,
+    z_max: float,
+) -> tuple[list[tuple[float, float]], list[tuple[float, float, float]]]:
+    """Extract crisp centerline profile (Sheer Plan) and outer deck sheer rail (all views)."""
+    cl_bts = [
+        np.asarray(rec["points"], dtype=float)
+        for rec in grouped.get("buttocks", ())
+        if abs(float(rec["value"])) <= 0.08 * max(1.0, lpp * 0.05) and len(rec.get("points", ())) >= 2
+    ]
+    if table is not None and not cl_bts:
+        surf = fit_offsets_surface(table)
+        s_mesh = skin_mesh(surf, nu=100, nv=40)
+        pts = np.asarray(s_mesh.points, dtype=float)
+        # Starboard deck edge j = -1 (top rail along x = 0..Lpp)
+        deck_rail = [(float(p[0]), float(p[1]), float(p[2])) for p in pts[:, -1, :]]
+        # Centerline outer silhouette in Sheer Plan: aft transom + keel + stem curve + deck back
+        prof: list[tuple[float, float]] = [
+            (float(pts[0, 0, 0]), float(pts[0, 0, 2])),
+            *[(float(p[0]), float(p[2])) for p in pts[:, 0, :]],
+            *[(float(p[0]), float(p[2])) for p in pts[-1, :, :]],
+            *[(float(p[0]), float(p[2])) for p in pts[::-1, -1, :]],
+            (float(pts[0, 0, 0]), float(pts[0, 0, 2])),
+        ]
+        return prof, deck_rail
+
+    # Trace station upper/lower envelope + deck rail from true cut curves, merging multi-island stations
+    # (e.g. a bulbous bow section at x=0.99*Lpp where the bulb lobe sits below the flared forecastle).
+    by_x: dict[float, tuple[float, float, float, float]] = {}  # round_x -> (xv, z_min, z_max, y_top)
+    for rec in grouped.get("stations", ()):
+        arr = np.asarray(rec.get("points", ()), dtype=float)
+        if arr.shape[0] < 2:
+            continue
+        xv = float(rec["value"])
+        xk = round(xv, 4)
+        z_lo_r = float(arr[:, 2].min())
+        z_hi_r = float(arr[:, 2].max())
+        top_mask = arr[:, 2] >= z_hi_r - 0.06 * max(z_max, 1.0)
+        y_top_r = float(np.abs(arr[top_mask, 1]).max()) if np.any(top_mask) else float(np.abs(arr[:, 1]).max())
+        prev = by_x.get(xk)
+        if prev is None:
+            by_x[xk] = (xv, z_lo_r, z_hi_r, y_top_r)
+        else:
+            pxv, pz_lo, pz_hi, py_top = prev
+            by_x[xk] = (
+                pxv,
+                min(pz_lo, z_lo_r),
+                max(pz_hi, z_hi_r),
+                y_top_r if z_hi_r >= pz_hi else py_top,
+            )
+
+    keel_pts: list[tuple[float, float]] = []
+    sheer_pts: list[tuple[float, float]] = []
+    deck_rail: list[tuple[float, float, float]] = []
+    for _xk, (xv, z_lo, z_hi, y_top) in sorted(by_x.items()):
+        keel_pts.append((xv, z_lo))
+        sheer_pts.append((xv, z_hi))
+        deck_rail.append((xv, y_top, z_hi))
+
+    prof: list[tuple[float, float]] = []
+    if cl_bts:
+        best_cl = max(cl_bts, key=lambda a: float(a[:, 0].max() - a[:, 0].min()))
+        prof = [(float(p[0]), float(p[2])) for p in best_cl]
+        # Extend deck rail smoothly to centerline bow stemhead when cl buttock reaches further forward
+        if deck_rail:
+            upper_cl = best_cl[best_cl[:, 2] >= deck_rail[-1][2] - 0.08 * max(z_max, 1.0)]
+            if upper_cl.shape[0] >= 1:
+                idx_bow = int(np.argmax(upper_cl[:, 0]))
+                bow_x = float(upper_cl[idx_bow, 0])
+                bow_z = float(upper_cl[idx_bow, 2])
+                if bow_x > deck_rail[-1][0] + 1e-4:
+                    deck_rail.append((bow_x, 0.0, bow_z))
+    elif keel_pts and sheer_pts:
+        prof = [*keel_pts, *reversed(sheer_pts), keel_pts[0]]
+    return prof, deck_rail
+
+
+def _clean_body_station_half(pts3: np.ndarray) -> list[tuple[float, float]]:
+    """Extract one clean starboard half-section contour (keel -> bilge -> sheer).
+
+    Avoids double-tracing full port+starboard closed rings or interior vertical
+    centerline closing chords back down to the keel.
+    """
+    if pts3.shape[0] < 2:
+        return []
+    # Prefer positive-y side if the curve includes both sides
+    has_pos = bool((pts3[:, 1] > 1e-4).any())
+    has_neg = bool((pts3[:, 1] < -1e-4).any())
+    if has_pos and has_neg:
+        half = pts3[pts3[:, 1] >= -1e-4]
+    else:
+        half = pts3
+    if half.shape[0] < 2:
+        return []
+
+    # Drop interior centerline closure tail (consecutive y ~ 0 vertices returning along CL)
+    # while preserving true keel (z_min) and sheer/deck points.
+    z_min, z_max = float(half[:, 2].min()), float(half[:, 2].max())
+    z_span = max(z_max - z_min, 1e-6)
+    out: list[tuple[float, float]] = []
+    for p in half:
+        y_abs = abs(float(p[1]))
+        zv = float(p[2])
+        if y_abs < 1e-4 and (z_min + 0.03 * z_span < zv < z_max - 0.03 * z_span):
+            # Keep only if very small mesh (no interior chord jump), i.e., check neighbor distance below
+            continue
+        out.append((y_abs, zv))
+
+    # Deduplicate near-identical consecutive points & orient from bottom keel -> sheer
+    dedup: list[tuple[float, float]] = []
+    for yv, zv in out:
+        if not dedup or abs(yv - dedup[-1][0]) > 1e-4 or abs(zv - dedup[-1][1]) > 1e-4:
+            dedup.append((yv, zv))
+    if len(dedup) < 2:
+        return [(abs(float(p[1])), float(p[2])) for p in half]
+    # Remove final closing chord back to start if it drops > 35% of depth vertically along y ~ 0
+    if (
+        len(dedup) >= 3
+        and dedup[-1][0] < 1e-3
+        and dedup[-2][0] < 1e-3
+        and (dedup[-2][1] - dedup[-1][1]) > 0.35 * z_span
+    ):
+        dedup.pop()
+    return dedup
 
 
 def _prepare_grouped_and_principals(
@@ -186,8 +314,8 @@ def _pick_scale(
     sheet_h: float,
     scale_denom: int | None,
 ) -> tuple[int, float]:
-    # Margins: left 28 mm (T-dimension room), gap 20 mm, right 16 mm, bottom title band 52 mm
-    avail_w = sheet_w - 64.0
+    # Margins: left 28 mm (T-dimension room), gap 22 mm, right 16 mm, bottom title band 54 mm
+    avail_w = sheet_w - 66.0
     avail_h = sheet_h - 92.0
     need_w_m = beam_m + lpp_m
     need_h_m = draft_m + beam_m / 2.0
@@ -256,23 +384,27 @@ def _plan_lines_sheet(
     sheer_w = lpp * scale
     sheer_h = z_max * scale
     half_h = half_b * scale
-    view_gap_x = 20.0
-    view_gap_y = max(20.0, min(32.0, (H - 86.0 - (sheer_h + half_h)) * 0.25))
-    left_margin = 28.0
-    work_bot = 54.0
-    work_top = H - 18.0
-    total_h = half_h + view_gap_y + sheer_h + 12.0
-    extra_y = max(0.0, (work_top - work_bot - total_h) * 0.52)
+    view_gap_x = 22.0
+    view_gap_y = max(26.0, min(38.0, (H - 110.0 - (sheer_h + half_h)) * 0.28))
+    left_margin = 32.0
+    work_bot = 56.0
+    work_top = H - 20.0
+    total_h = half_h + view_gap_y + sheer_h + 16.0
+    # Reserve top headroom gracefully for optional Compact Table of Offsets + Legend
+    spare_y = max(0.0, work_top - work_bot - total_h)
+    top_band_h = 56.0 if spare_y >= 72.0 else 0.0
+    extra_y = max(0.0, (spare_y - top_band_h) * 0.50)
 
     half_y0 = work_bot + extra_y
     sheer_y0 = half_y0 + half_h + view_gap_y
-    if sheer_y0 + sheer_h > H - 20.0:
-        shift = (sheer_y0 + sheer_h) - (H - 20.0)
+    top_limit = (H - 22.0 - top_band_h + 6.0 - 4.0) if top_band_h > 0.0 else (H - 20.0)
+    if sheer_y0 + sheer_h + 14.0 > top_limit:
+        shift = (sheer_y0 + sheer_h + 14.0) - top_limit
         sheer_y0 -= shift
         half_y0 = max(50.0, half_y0 - shift)
 
     extra_x = max(0.0, (W - 14.0 - (left_margin + body_w + view_gap_x + sheer_w)) * 0.45)
-    body_cx = left_margin + extra_x * 0.4 + body_w * 0.5
+    body_cx = left_margin + extra_x * 0.35 + body_w * 0.5
     body_y0 = sheer_y0  # exact horizontal Z-alignment with Sheer Plan!
     sheer_x0 = body_cx + body_w * 0.5 + view_gap_x
     half_x0 = sheer_x0  # exact vertical X-alignment with Half-Breadth!
@@ -284,11 +416,15 @@ def _plan_lines_sheet(
         "scale_denom": denom,
         "polylines": [],  # (layer, [(x, y), ...], closed, dashed)
         "lines": [],      # (layer, x0, y0, x1, y1, dashed)
+        "swatches": [],   # (style_layer, x0, y0, x1, y1, dashed) -> PRINCIPAL_TABLE layer in CAD
         "texts": [],      # (layer, text, x, y, height_mm, align)
     }
 
     def add_line(layer: str, x0: float, y0: float, x1: float, y1: float, dashed: bool = False):
         primitives["lines"].append((layer, float(x0), float(y0), float(x1), float(y1), dashed))
+
+    def add_swatch(style_layer: str, x0: float, y0: float, x1: float, y1: float, dashed: bool = False):
+        primitives["swatches"].append((style_layer, float(x0), float(y0), float(x1), float(y1), dashed))
 
     def add_poly(layer: str, pts: list[tuple[float, float]], closed: bool = False, dashed: bool = False):
         if len(pts) >= 2:
@@ -334,46 +470,76 @@ def _plan_lines_sheet(
     def map_half(x_m: float, y_m: float) -> tuple[float, float]:
         return (half_x0 + x_m * scale, half_y0 + y_m * scale)
 
-    # 2. Datum lines & aligned projection grid
-    # Waterline grid extending across Body Plan AND Sheer Plan at exact matching Y
+    # 2. Datum lines & aligned projection grid + station & waterline labels
     wl_vals = sorted({round(float(r["value"]), 3) for r in grouped.get("waterlines", ())})
+    min_wl_lbl_gap = 4.2 / max(scale, 1e-6)
+    mid_wl = None
+    below_dwl = [w for w in wl_vals if w > min_wl_lbl_gap and w < draft - min_wl_lbl_gap]
+    if below_dwl:
+        mid_wl = min(below_dwl, key=lambda w: abs(w - 0.5 * draft))
+    top_wl = wl_vals[-1] if wl_vals and (wl_vals[-1] - draft) >= min_wl_lbl_gap else None
     for wz in [0.0, *wl_vals]:
         is_dwl = abs(wz - draft) <= 1e-4
         layer = "DWL" if is_dwl else "GRID"
         add_line(layer, body_cx - half_b * scale - 4.0, body_y0 + wz * scale,
                  sheer_x0 + sheer_w + 4.0, sheer_y0 + wz * scale, dashed=not is_dwl)
+        if not is_dwl:
+            lbl = None
+            if wz < 1e-3:
+                lbl = "BL"
+            elif mid_wl is not None and abs(wz - mid_wl) <= 1e-6:
+                lbl = f"{wz:.1f}m"
+            elif top_wl is not None and abs(wz - top_wl) <= 1e-6:
+                lbl = f"{wz:.1f}m"
+            if lbl is not None:
+                add_text("LABELS", lbl, sheer_x0 - 2.0, sheer_y0 + wz * scale - 0.6, size=1.7, align="right")
     add_line("DWL", *map_body(-half_b * 1.08, draft), *map_body(half_b * 1.08, draft))
     add_line("DWL", *map_sheer(0.0, draft), *map_sheer(lpp, draft))
+    add_text("LABELS", f"DWL {draft:.2f}m", sheer_x0 - 2.0, sheer_y0 + draft * scale + 0.8, size=1.8, align="right")
 
-    # Station grid verticals aligned between Sheer Plan and Half-Breadth Plan
-    st_vals = sorted({round(float(r["value"]), 3) for r in grouped.get("stations", ())})
-    for sx_m in [0.0, 0.5 * lpp, lpp, *st_vals]:
-        vx = sheer_x0 + sx_m * scale
-        add_line("GRID", vx, half_y0 - 2.0, vx, sheer_y0 + sheer_h + 2.0, dashed=True)
+    # Station grid verticals aligned between Sheer Plan and Half-Breadth Plan (10 major stations 0..20)
+    for st_no in range(0, 21, 2):
+        frac = st_no / 20.0
+        vx = sheer_x0 + lpp * frac * scale
+        is_end_or_mid = st_no in (0, 10, 20)
+        add_line("GRID", vx, half_y0 - 2.0, vx, sheer_y0 + sheer_h + 2.5, dashed=not is_end_or_mid)
+        st_lbl = "AP/0" if st_no == 0 else ("FP/20" if st_no == 20 else ("10(M)" if st_no == 10 else str(st_no)))
+        add_text("LABELS", st_lbl, vx, half_y0 + half_h + 2.0, size=1.7, align="center")
 
     # Body centerline & Half-breadth centerline
-    add_line("GRID", body_cx, body_y0 - 3.0, body_cx, body_y0 + sheer_h + 4.0, dashed=True)
-    add_line("GRID", half_x0 - 3.0, half_y0, half_x0 + sheer_w + 4.0, half_y0, dashed=True)
+    add_line("GRID", body_cx, body_y0 - 3.0, body_cx, body_y0 + sheer_h + 5.0, dashed=False)
+    add_text("LABELS", "CL", body_cx, body_y0 + sheer_h + 5.8, size=1.75, align="center")
+    add_line("GRID", half_x0 - 3.0, half_y0, half_x0 + sheer_w + 4.0, half_y0, dashed=False)
 
-    # 3. Real intersection curves projected cleanly into all 3 orthographic views
+    # 3. True Hull Profile (Stem/Keel/Stern/Deck Sheer) + Real intersection curves
+    prof_pts, deck_rail = _extract_profile_and_deck(table, grouped, lpp, z_max)
+    if len(prof_pts) >= 2:
+        add_poly("DECK", [map_sheer(px, pz) for px, pz in prof_pts], closed=False)
+    if len(deck_rail) >= 2:
+        add_poly("DECK", [map_sheer(px, pz) for px, _py, pz in deck_rail], closed=False)
+        add_poly("DECK", [map_half(px, abs(py)) for px, py, _pz in deck_rail], closed=False)
+
     eps_mid = 0.002 * lpp
     for rec in grouped.get("stations", ()):
         pts3 = np.asarray(rec["points"], dtype=float)
-        if pts3.shape[0] < 2:
+        half_yz = _clean_body_station_half(pts3)
+        if len(half_yz) < 2:
             continue
         x_val = float(rec["value"])
         side = 1.0 if x_val >= 0.5 * lpp - eps_mid else -1.0
-        b_pts = [map_body(side * abs(float(p[1])), float(p[2])) for p in pts3]
+        b_pts = [map_body(side * yv, zv) for yv, zv in half_yz]
         add_poly("SECTIONS", b_pts)
 
     for rec in grouped.get("diagonals", ()):
         pts3 = np.asarray(rec["points"], dtype=float)
         if pts3.shape[0] < 2:
             continue
-        b_pts = [map_body(abs(float(p[1])), float(p[2])) for p in pts3]
-        add_poly("DIAGONALS", b_pts, dashed=True)
-        h_pts = [map_half(float(p[0]), abs(float(p[1]))) for p in pts3]
-        add_poly("DIAGONALS", h_pts, dashed=True)
+        half_yz = _clean_body_station_half(pts3)
+        if len(half_yz) >= 2:
+            add_poly("DIAGONALS", [map_body(yv, zv) for yv, zv in half_yz], dashed=True)
+        h_pts = [map_half(float(p[0]), abs(float(p[1]))) for p in pts3 if float(p[1]) >= -1e-4]
+        if len(h_pts) >= 2:
+            add_poly("DIAGONALS", h_pts, dashed=True)
 
     for rec in grouped.get("buttocks", ()):
         pts3 = np.asarray(rec["points"], dtype=float)
@@ -393,6 +559,80 @@ def _plan_lines_sheet(
             h_pts = [map_half(float(p[0]), max(0.0, float(p[1]))) for p in stbd]
             dashed = float(rec["value"]) > draft + 1e-4
             add_poly("WATERLINES", h_pts, dashed=dashed)
+
+    # 3b. Upper Engineering Specification Band (Compact Table of Offsets + Legend + Graphic Scale Bar)
+    if top_band_h > 0.0:
+        band_y1 = H - 22.0
+        band_y0 = band_y1 - top_band_h + 6.0
+        tbl_x0 = max(130.0, min(W * 0.30, W - 410.0))
+        tbl_x1 = W - 16.0
+
+        # Left panel: bordered Lines Legend (upper section) + Graphic Metric Scale Bar (lower section)
+        leg_box_x0, leg_box_x1 = 16.0, tbl_x0 - 4.0
+        add_poly(
+            "PRINCIPAL_TABLE",
+            [(leg_box_x0, band_y0), (leg_box_x1, band_y0), (leg_box_x1, band_y1), (leg_box_x0, band_y1)],
+            closed=True,
+        )
+        add_line("PRINCIPAL_TABLE", leg_box_x0, band_y1 - 6.0, leg_box_x1, band_y1 - 6.0)
+        add_text("LABELS", "LINES LEGEND", leg_box_x0 + 3.0, band_y1 - 4.2, size=2.0, align="left")
+        leg_items = [
+            ("DECK", "PROFILE / DECK RAIL", False),
+            ("DWL", "DESIGN WATERLINE (DWL)", False),
+            ("SECTIONS", "TRANSVERSE STATIONS (0..20)", False),
+            ("WATERLINES", "WATERLINES (BELOW DWL SOLID)", False),
+            ("BUTTOCKS", "BUTTOCKS (LONGITUDINAL)", False),
+        ]
+        for li, (lyr, desc, is_d) in enumerate(leg_items):
+            ly = band_y1 - 9.8 - li * 3.9
+            add_swatch(lyr, leg_box_x0 + 3.0, ly, leg_box_x0 + 15.0, ly, dashed=is_d)
+            add_text("LABELS", desc, leg_box_x0 + 18.0, ly - 0.7, size=1.75, align="left")
+
+        sep_y = band_y0 + 18.5
+        add_line("PRINCIPAL_TABLE", leg_box_x0, sep_y, leg_box_x1, sep_y)
+        sb_x0 = leg_box_x0 + 5.0
+        max_bar_mm = max(20.0, leg_box_x1 - sb_x0 - 8.0)
+        bar_len_m = 10.0
+        for cand_m in (20.0, 10.0, 5.0, 2.0, 1.0):
+            if cand_m * scale <= max_bar_mm and cand_m <= max(lpp * 0.45, 5.0):
+                bar_len_m = cand_m
+                break
+        else:
+            bar_len_m = max(1.0, round(max_bar_mm / max(scale, 1e-6), 1))
+        bar_mm = min(max_bar_mm, bar_len_m * scale)
+        sb_y = band_y0 + 5.8
+        add_text("LABELS", "GRAPHIC SCALE BAR (METRES)", sb_x0, band_y0 + 13.8, size=1.9, align="left")
+        add_line("PRINCIPAL_TABLE", sb_x0, sb_y, sb_x0 + bar_mm, sb_y)
+        for tick in (0.0, 0.25, 0.5, 0.75, 1.0):
+            tx = sb_x0 + bar_mm * tick
+            add_line("PRINCIPAL_TABLE", tx, sb_y - 1.4, tx, sb_y + 1.4)
+            add_text("LABELS", f"{bar_len_m * tick:g}m", tx, sb_y + 2.3, size=1.7, align="center")
+
+        # Right panel: Compact half-breadth Table of Offsets (when OffsetsTable is available)
+        add_poly("PRINCIPAL_TABLE", [(tbl_x0, band_y0), (tbl_x1, band_y0), (tbl_x1, band_y1), (tbl_x0, band_y1)], closed=True)
+        add_line("PRINCIPAL_TABLE", tbl_x0, band_y1 - 6.0, tbl_x1, band_y1 - 6.0)
+        add_text("LABELS", "MOULDED HALF-BREADTH SUMMARY (METRES)  |  SELECTED STATIONS x WATERLINES", tbl_x0 + 3.0, band_y1 - 4.2, size=2.0)
+        if table is not None:
+            st_arr = np.asarray(table.stations, dtype=float)
+            wl_arr = np.asarray(table.waterlines, dtype=float)
+            hb_arr = np.asarray(table.half_breadths, dtype=float)
+            st_picks = [round(i * (len(st_arr) - 1) / 8) for i in range(9)]
+            wl_picks = [round(j * (len(wl_arr) - 1) / 4) for j in range(5)]
+            col_w = (tbl_x1 - tbl_x0 - 26.0) / len(st_picks)
+            hdr_y = band_y1 - 10.2
+            add_text("LABELS", "WL \\ ST", tbl_x0 + 3.0, hdr_y, size=1.8)
+            for ci, si in enumerate(st_picks):
+                st_label = f"S{round(20 * st_arr[si] / max(lpp, 1e-6)):02d}"
+                add_text("LABELS", st_label, tbl_x0 + 26.0 + (ci + 0.5) * col_w, hdr_y, size=1.8, align="center")
+            add_line("GRID", tbl_x0, hdr_y - 1.5, tbl_x1, hdr_y - 1.5, dashed=True)
+            for ri, wj in enumerate(reversed(wl_picks)):
+                ry = hdr_y - 5.5 - ri * 6.2
+                add_text("LABELS", f"{wl_arr[wj]:.2f}m", tbl_x0 + 3.0, ry, size=1.75)
+                for ci, si in enumerate(st_picks):
+                    add_text("LABELS", f"{hb_arr[si, wj]:.3f}", tbl_x0 + 26.0 + (ci + 0.5) * col_w, ry, size=1.75, align="center")
+        else:
+            add_text("LABELS", f"Lpp={lpp:.2f}m   B={beam:.2f}m   DWL T={draft:.2f}m   Cb={p_info.get('cb', 0):.4f}   Vol={p_info.get('displacement_m3', 0):,.1f}m3", tbl_x0 + 4.0, band_y1 - 18.0, size=2.2)
+            add_text("LABELS", "SUBDIVISION DIRECT TRIANGLE-MESH TRUE CUTS (HARD CHINES & TRANSOM PRESERVED)", tbl_x0 + 4.0, band_y1 - 28.0, size=1.9)
 
     # 4. Overall dimension callouts (Lpp, B, T) + View headings + Corner Sheet Header
     add_text("LABELS", f"{title[:48]}  |  NAVAL ARCHITECTURE LINES PLAN", 14.0, H - 15.5, size=3.2, align="left")
@@ -416,9 +656,9 @@ def _plan_lines_sheet(
     add_line("DIMENSIONS", dim_bx - 1.5, body_y0 + draft * scale, body_cx - half_b * scale, body_y0 + draft * scale)
     add_text("LABELS", f"T={draft:.2f}m", dim_bx - 1.2, body_y0 + draft * scale * 0.5, size=2.0, align="right")
 
-    add_text("LABELS", "BODY PLAN (AFT LEFT / FORE RIGHT)", body_cx, body_y0 + sheer_h + 6.0, size=2.7, align="center")
-    add_text("LABELS", "SHEER PLAN (BUTTOCKS & WATERLINES)", sheer_x0 + sheer_w * 0.5, sheer_y0 + sheer_h + 6.0, size=2.7, align="center")
-    add_text("LABELS", f"HALF-BREADTH PLAN (0..B/2 = {half_b:.2f} m)", half_x0 + sheer_w * 0.5, half_y0 + half_h + 4.5, size=2.7, align="center")
+    add_text("LABELS", "BODY PLAN (AFT LEFT / FORE RIGHT)", body_cx, body_y0 + sheer_h + 10.5, size=2.7, align="center")
+    add_text("LABELS", "SHEER PLAN (BUTTOCKS & WATERLINES)", sheer_x0 + sheer_w * 0.5, sheer_y0 + sheer_h + 10.5, size=2.7, align="center")
+    add_text("LABELS", f"HALF-BREADTH PLAN (0..B/2 = {half_b:.2f} m)", half_x0 + sheer_w * 0.5, half_y0 + half_h + 7.2, size=2.7, align="center")
 
     return primitives, p_info
 
@@ -449,6 +689,13 @@ def save_engineering_lines_dxf(
 
     for layer, x0, y0, x1, y1, dashed in prim["lines"]:
         attribs: dict[str, Any] = {"layer": layer}
+        if dashed:
+            attribs["linetype"] = "DASHED"
+        msp.add_line((x0, y0), (x1, y1), dxfattribs=attribs)
+
+    for style_layer, x0, y0, x1, y1, dashed in prim["swatches"]:
+        aci, _hex, _w = _CAD_LAYERS[style_layer]
+        attribs = {"layer": "PRINCIPAL_TABLE", "color": aci}
         if dashed:
             attribs["linetype"] = "DASHED"
         msp.add_line((x0, y0), (x1, y1), dxfattribs=attribs)
@@ -521,6 +768,13 @@ def save_engineering_lines_svg(
         dash = ' stroke-dasharray="2.5,1.8"' if dashed else ""
         parts.append(
             f'<line data-layer="{layer}" x1="{x0:.2f}" y1="{sy(y0):.2f}" '
+            f'x2="{x1:.2f}" y2="{sy(y1):.2f}" stroke="{col}" stroke-width="{sw:.2f}"{dash}/>'
+        )
+    for style_layer, x0, y0, x1, y1, dashed in prim["swatches"]:
+        _, col, sw = _CAD_LAYERS[style_layer]
+        dash = ' stroke-dasharray="2.5,1.8"' if dashed else ""
+        parts.append(
+            f'<line data-layer="PRINCIPAL_TABLE" x1="{x0:.2f}" y1="{sy(y0):.2f}" '
             f'x2="{x1:.2f}" y2="{sy(y1):.2f}" stroke="{col}" stroke-width="{sw:.2f}"{dash}/>'
         )
     for layer, pts, closed, dashed in prim["polylines"]:
@@ -598,7 +852,7 @@ def save_engineering_lines_pdf(
 
     mm_to_pt = 72.0 / 25.4
 
-    for layer, x0, y0, x1, y1, dashed in prim["lines"]:
+    for layer, x0, y0, x1, y1, dashed in [*prim["lines"], *prim["swatches"]]:
         _, col, sw = _CAD_LAYERS[layer]
         lw_pt = max(0.32, sw * mm_to_pt * 1.15)
         ax.add_line(Line2D(

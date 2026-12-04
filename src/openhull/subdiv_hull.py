@@ -748,15 +748,17 @@ def preset_subdiv_hull(
 
     if key == "subdiv_bulbous":
         # Rows: 0=keel_cl, 1=bilge_lower, 2=side_mid, 3=sheer, 4=deck_cl
-        # Smooth bilge & rounded bulbous bow near x = Lpp (no interior side creases!)
+        # Forefoot at x=0.955*Lpp tucks inward before protruding submerged bulb nose at 0.99*Lpp
+        # and flared raked forecastle stem head reaching x=1.00*Lpp.
         specs = [
-            (0.00 * lpp_m, 0.25 * hb, 0.35 * depth_m, 0.68 * hb, 0.60 * depth_m, 0.76 * hb, 1.02 * depth_m, 0.22 * depth_m),
-            (0.18 * lpp_m, 0.85 * hb, 0.08 * depth_m, 0.96 * hb, 0.36 * depth_m, 0.98 * hb, 0.98 * depth_m, 0.00 * depth_m),
-            (0.45 * lpp_m, 0.94 * hb, 0.04 * depth_m, 1.00 * hb, 0.32 * depth_m, 1.00 * hb, 0.98 * depth_m, 0.00 * depth_m),
-            (0.72 * lpp_m, 0.82 * hb, 0.05 * depth_m, 0.94 * hb, 0.34 * depth_m, 0.96 * hb, 1.00 * depth_m, 0.00 * depth_m),
-            (0.90 * lpp_m, 0.34 * hb, 0.14 * depth_m, 0.48 * hb, 0.48 * depth_m, 0.62 * hb, 1.06 * depth_m, 0.02 * depth_m),
-            (0.98 * lpp_m, 0.16 * hb, 0.26 * depth_m, 0.12 * hb, 0.56 * depth_m, 0.20 * hb, 1.12 * depth_m, 0.08 * depth_m),
-            (1.00 * lpp_m, 0.00 * hb, 0.30 * depth_m, 0.00 * hb, 0.60 * depth_m, 0.00 * hb, 1.15 * depth_m, 0.14 * depth_m),
+            (0.000 * lpp_m, 0.25 * hb, 0.36 * depth_m, 0.68 * hb, 0.62 * depth_m, 0.78 * hb, 1.02 * depth_m, 0.28 * depth_m),
+            (0.160 * lpp_m, 0.86 * hb, 0.08 * depth_m, 0.96 * hb, 0.36 * depth_m, 0.98 * hb, 0.98 * depth_m, 0.00 * depth_m),
+            (0.450 * lpp_m, 0.94 * hb, 0.03 * depth_m, 1.00 * hb, 0.32 * depth_m, 1.00 * hb, 0.98 * depth_m, 0.00 * depth_m),
+            (0.720 * lpp_m, 0.84 * hb, 0.05 * depth_m, 0.95 * hb, 0.35 * depth_m, 0.97 * hb, 1.00 * depth_m, 0.00 * depth_m),
+            (0.890 * lpp_m, 0.36 * hb, 0.14 * depth_m, 0.48 * hb, 0.48 * depth_m, 0.64 * hb, 1.06 * depth_m, 0.02 * depth_m),
+            (0.955 * lpp_m, 0.24 * hb, 0.26 * depth_m, 0.14 * hb, 0.56 * depth_m, 0.28 * hb, 1.12 * depth_m, 0.10 * depth_m),
+            (0.992 * lpp_m, 0.14 * hb, 0.30 * depth_m, 0.05 * hb, 0.54 * depth_m, 0.08 * hb, 1.16 * depth_m, 0.22 * depth_m),
+            (1.000 * lpp_m, 0.00 * hb, 0.32 * depth_m, 0.00 * hb, 0.56 * depth_m, 0.00 * hb, 1.18 * depth_m, 0.26 * depth_m),
         ]
         sections = [
             [
@@ -768,6 +770,27 @@ def preset_subdiv_hull(
             ]
             for (x, yb, zb, ym, zm, ys, zs, z0) in specs
         ]
+        # Make bulbous protrusion unmistakably proud at lower bow vs recessed stem neck:
+        # shift control points at section index 5 (stem neck upper) slightly aft & 6 (bulb lower) forward
+        s5 = list(sections[5])
+        s5[2] = (0.945 * lpp_m, s5[2][1], s5[2][2])  # hollow above bulb
+        s5[3] = (0.965 * lpp_m, s5[3][1], s5[3][2])
+        s5[4] = (0.965 * lpp_m, s5[4][1], s5[4][2])
+        sections[5] = s5
+        s6 = list(sections[6])
+        s6[0] = (0.998 * lpp_m, 0.0, 0.24 * depth_m)
+        s6[1] = (0.995 * lpp_m, s6[1][1], 0.30 * depth_m)  # proud bulb swell
+        s6[2] = (0.962 * lpp_m, s6[2][1], 0.56 * depth_m)  # tucked neck
+        s6[3] = (0.988 * lpp_m, s6[3][1], 1.16 * depth_m)  # flared forecastle
+        s6[4] = (0.988 * lpp_m, 0.0, 1.18 * depth_m)
+        sections[6] = s6
+        s7 = list(sections[7])
+        s7[0] = (1.000 * lpp_m, 0.0, 0.28 * depth_m)
+        s7[1] = (1.000 * lpp_m, 0.0, 0.34 * depth_m)
+        s7[2] = (0.970 * lpp_m, 0.0, 0.58 * depth_m)
+        s7[3] = (1.000 * lpp_m, 0.0, 1.18 * depth_m)
+        s7[4] = (1.000 * lpp_m, 0.0, 1.20 * depth_m)
+        sections[7] = s7
         return _loft_closed_cage_from_sections(
             sections,
             name=name or "subdiv_bulbous",

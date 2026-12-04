@@ -3985,9 +3985,9 @@ def _run_hull_subdiv(args) -> int:
         half_b = 0.5 * float(table.beam)
         lpp_m = x_hi - x_lo
         z_span = z_hi - z_lo
-        st_fracs = (0.02, 0.08, 0.15, 0.25, 0.38, 0.50, 0.62, 0.75, 0.85, 0.92, 0.98)
+        st_fracs = (0.01, 0.05, 0.10, 0.20, 0.30, 0.40, 0.50, 0.60, 0.70, 0.80, 0.90, 0.95, 0.99)
         wl_fracs = (0.08, 0.22, 0.40, 0.60, 0.80, 0.96)
-        bt_fracs = (0.20, 0.45, 0.70, 0.90)
+        bt_fracs = (0.004, 0.20, 0.45, 0.70, 0.90)
         planes: list[CutPlane] = []
         for f in st_fracs:
             xv = x_lo + lpp_m * f
@@ -4015,28 +4015,28 @@ def _run_hull_subdiv(args) -> int:
         title = args.title or f"{net.name.upper()} LINES PLAN (SUBDIV)"
         if args.pdf:
             spec = save_engineering_lines_pdf(
-                None, _path(args.pdf), sheet=args.sheet,
+                table, _path(args.pdf), sheet=args.sheet,
                 scale_denom=args.scale_denom, title=title,
                 curves=grouped, principals=principals,
             )
             doc["pdf"] = spec.to_dict()
         if args.cad_dxf:
             spec = save_engineering_lines_dxf(
-                None, _path(args.cad_dxf), sheet=args.sheet,
+                table, _path(args.cad_dxf), sheet=args.sheet,
                 scale_denom=args.scale_denom, title=title,
                 curves=grouped, principals=principals,
             )
             doc["cad_dxf"] = spec.to_dict()
         if args.svg:
             spec = save_engineering_lines_svg(
-                None, _path(args.svg), sheet=args.sheet,
+                table, _path(args.svg), sheet=args.sheet,
                 scale_denom=args.scale_denom, title=title,
                 curves=grouped, principals=principals,
             )
             doc["svg"] = spec.to_dict()
         if args.dwg:
             spec = save_engineering_lines_dwg(
-                None, _path(args.dwg), sheet=args.sheet,
+                table, _path(args.dwg), sheet=args.sheet,
                 scale_denom=args.scale_denom, title=title,
                 curves=grouped, principals=principals,
             )

@@ -1142,11 +1142,11 @@ class _GuiHandler(BaseHTTPRequestHandler):
                     hb = 0.5 * float(snapshot.beam_m)
                     planes = (
                         [CutPlane("station", x_lo + (x_hi - x_lo) * f, 1.0, 0.0, 0.0, -(x_lo + (x_hi - x_lo) * f), f"ST{f:.2f}")
-                         for f in (0.02, 0.08, 0.15, 0.25, 0.38, 0.50, 0.62, 0.75, 0.85, 0.92, 0.98)]
+                         for f in (0.01, 0.05, 0.10, 0.20, 0.30, 0.40, 0.50, 0.60, 0.70, 0.80, 0.90, 0.95, 0.99)]
                         + [CutPlane("waterline", z_lo + (z_hi - z_lo) * f, 0.0, 0.0, 1.0, -(z_lo + (z_hi - z_lo) * f), f"WL{f:.2f}")
                            for f in (0.08, 0.22, 0.40, 0.60, 0.80, 0.96)]
                         + [CutPlane("buttock", hb * f, 0.0, 1.0, 0.0, -(hb * f), f"BT{f:.2f}")
-                           for f in (0.20, 0.45, 0.70, 0.90)]
+                           for f in (0.004, 0.20, 0.45, 0.70, 0.90)]
                     )
                     cuts = []
                     for pl in planes:
@@ -1155,7 +1155,7 @@ class _GuiHandler(BaseHTTPRequestHandler):
                         except SpecValidationError:
                             continue
                     curves_arg = curves_for_drawing(cuts)
-                    table_arg = None
+                    table_arg = table
                 else:
                     table_arg = table
 
