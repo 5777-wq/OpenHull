@@ -407,6 +407,12 @@ def cut_model_plane(mesh: ModelMesh, plane: CutPlane, *,
     segments: list = []
     any_node = False
 
+    if mesh.patch_images == ("stitched",) and not mesh.grid_shapes:
+        from .hull_stitch import cut_triangle_mesh
+
+        return cut_triangle_mesh(
+            mesh.vertices, mesh.triangles, plane, key_tol=key_tol,
+        )
     if len(mesh.grid_shapes) != len(mesh.patch_spans):
         raise SpecValidationError(
             "mesh grid shapes", len(mesh.grid_shapes),
