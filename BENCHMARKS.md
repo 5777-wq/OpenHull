@@ -56,6 +56,9 @@
 | **多向平面真实剖切 (`intersections.py`)** | Series 60 站/水/纵/斜剖线双路径对比 | 一般三角网路径 vs 快速路径 max 偏差 **`2.1 mm / 2.2 mm`**；49 站+17 水线+3 纵+3 斜批切耗时 **`1.00 s`** | `test_lines_plan_curves.py` |
 | **多片 NURBS 拟合 (`hull_fit.py`)** | 内部最小二乘 Piegl & Tiller A9.7 | 双线性场 `≤ 10⁻¹⁰`；Series 60 `10×13` 排水体积偏差 **`0.002%`** | `test_hull_fit.py` |
 | **多片 3D 模型装配与体积 (`hull_mesh.py`)** | 封闭 6 片箱体 / 双体船左右镜像 | 封闭体积 `24.000000`（`1e-12`）；双体船 `48.000000`；开放壳体强制拒算 | `test_hull_mesh.py` |
+| **多片缝合与破孔封口 (`hull_stitch.py`)** | T 型节点非协调箱 / `0.02 m` 裂口 / 缺顶开盒 / 45 片 JBC IGES | 非协调箱 `24.000000`（`1e-12`）；裂口拉链 `24.240000`（`0` 非流形）；JBC 降边后保持 `0` 非流形 | `test_hull_stitch.py` |
+| **水密 CFD STL 与参数批导出 (`cfd_export.py`)** | Series 60 全水密二进制 & ASCII STL / Lackenby+FFD 批导出 | `0` 开放边 `0` 非流形；`1:40` 缩尺体积严格按 `0.025³` 缩放；开放壳体 §6 拒算 | `test_cfd_cad_and_stage3_wiring.py` |
+| **统一比例工程 CAD 型线排版 (`cad_layout.py`)** | Series 60 ISO A3/A2/A1 分层 DXF 与矢量 SVG | 12 标准图层；DWL 基准水平无偏差对齐、主尺度标尺条吻合度 `< 0.05 mm`；超幅强制拒算 | `test_cfd_cad_and_stage3_wiring.py` |
 | **3D FFD 变形 (`hull_ffd.py`)** | 仿射缩放、纯剪切体积守恒、实船型值 | 纯剪切体积守恒至 **`2e-14`**；中线层钉死（船底零偏移 `0.000 m`）；97k 顶点变形 `0.040 s` | `test_hull_ffd.py` |
 | **可展板材展开 (`plate_unfold.py`)** | 圆柱面 & 硬折角楔形船底 / 双曲率球面门禁 | 圆柱与折角艇面积相对误差 `1.9e-16 ~ 5.7e-16`；球面实测漂移 `0.035 rad/quad` 被当场拒算 | `test_plate_unfold.py` |
 

@@ -103,11 +103,11 @@ Claude Desktop 相同的 JSON（字段名以该 harness 文档为准；stdio +
 | `openhull_optimize` | L/B × B/T × Cb 网格扫描找可行方案 | 分钟级，随网格立方增长 |
 | `openhull_rao` | 零速刚体 RAO（需 seakeeping 扩展） | 分钟级，随周期数增长 |
 | `openhull_hull_register` | 把一条船（型值表 CSV 或母型）登记进共享台账，发 `hull_id` 句柄 | 秒级 |
-| `openhull_hull_lines` | 按句柄切真型线（站线/水线/纵剖线/斜剖线，可镜像拼环）；点数组只落文件不进上下文 | 秒~十秒级 |
+| `openhull_hull_lines` | 按句柄切真型线（站线/水线/纵剖线/斜剖线，可镜像拼环）；支持 `cad_dxf`/`svg`/`sheet`/`scale_denom` 输出统一比例 ISO A3/A2/A1 三视图 12 图层 CAD 图纸；点数组只落文件不进上下文 | 秒~十秒级 |
 | `openhull_hull_attitude` | 按句柄算带纵倾水线面的排水量/浮心/水线面要素（双路径互校） | 十秒级 |
 | `openhull_hull_iges` | 按句柄导出曲面蒙皮 IGES 实体 128 | 秒~十秒级 |
 | `openhull_hull_template` | 参数化造船：注册母型（series60/jbc）→母船缩放→Lackenby 调 Cb/LCB→入台账；可选船型统计适配建议（建议性） | 十秒级 |
-| `openhull_hull_model` | 检视多片 IGES 模型：片数/按建模单位的包围盒（显式不换算）/可选导出网格 JSON；`register` 参数可把模型登记进台账旁的模型登记簿（`openhull gui` 页面即可直视）；**模型本身仍不入台账**（声明项） | 秒~十秒级 |
+| `openhull_hull_model` | 检视多片 IGES 模型：片数/按建模单位的包围盒/可选导出网格 JSON；支持 `diagnose_seams`/`stitch`/`weld_tol`/`gap_tol`/`cap_planar`/`stl_out` 多片缝合与 CFD STL 导出；`register` 参数可把模型登记进模型登记簿（`openhull gui` 页面可直视） | 秒~十秒级 |
 | `openhull_hull_ffd` | 真 FFD 局部鼓包/收窄变形（余弦纵窗，比例增长：各站按自身半宽 ×(1+amp·窗)，中线层钉死=龙骨/艏艉柱永不离中线），变形结果入台账成新句柄——型线/浮态/GUI 全链可用 | 十秒级 |
 | `openhull_hull_unfold` | 板材展开：取表内一块右舷板格做可展性判定并平铺（双曲率板带实测漂移角拒绝=答案），交付 1:1 米制板件 DXF | 秒~十秒级 |
 | `openhull_hull_kn` | KN 交叉曲线（与重心高度无关的形状臂），任意排水量×横倾角网格；GZ = KN − KG·sinφ 随时组装。带纵倾的 KN 声明不做（经典组装在非零纵倾下不再精确） | 十秒级 |
@@ -115,13 +115,17 @@ Claude Desktop 相同的 JSON（字段名以该 harness 文档为准；stdio +
 | `openhull_hull_damage` | 确定性破舱稳性（损失浮力法）：`Name[=mu][@S]` 破口语法 → 破舱平衡 → 剩余 GZ 曲线（**按受伤侧复原为正报臂，其平衡点即曲线零点**）+ 衡准判定（GM≥0.05、横倾 7°/12°、剩余 GZ≥0.10 且 ≥15°、面积≥0.015 m·rad）。概率法 SOLAS 2009 声明不做 | 十秒~分钟级 |
 | `openhull_hull_strength` | 总纵强度：静水剪力/弯矩链（重量梯形分布 − 船体浮力，含闭合修正）+ IACS/CCS 规则波浪弯矩 → 中剖面甲板/龙骨应力 vs 许用 175/K · 125/K。**两条波浪路线差 1.62 倍不可互验，只做规则路线**；真船闭合要求重量=浮力且重心=浮心 | 十秒~分钟级 |
 | `openhull_calcbook` | 教材级工程计算书与统一 `AuditTrace` 导出（Stage 4）：读任务书并输出教学展开版或工程简洁版的 Markdown / 离线独立 HTML / LaTeX（`.md` / `.html` / `.tex`），可附加 `--json` 步级溯源台账 | 秒~十秒级 |
+| `openhull_hull_stl` | 面向外部 CFD 的水密二进制/ASCII STL 导出与参数化批导出（`batch_cb` / `batch_lcb` / `scale_factor` / 可选 IGES，输出 `cfd_batch_manifest.json`；开放网格 §6 拒算） | 秒~十秒级 |
+| `openhull_mercier_savitsky` | 方尾过渡/半滑行快艇阻力回归（Mercier–Savitsky 1973，$Fr_\nabla \in [1, 2]$、$\mathbb{M} \in [4, 9]$；已修正教材表 9-2 七处误印；真滑行域 §6 拒算） | 秒 |
+| `openhull_manoeuvring` | 野本一阶操纵性 `K/T` 指数：10 导数 YAML Eq.(2-14) 正向计算或实船试验 `K/T` 反算 + Table 2-2 合理性校核；**仅给主尺度 L/B/T 显式 §6 拒算** | 秒 |
 
 > **版本提示**：`openhull_hull_*` 句柄工具（Stage 1 起）、
 > `openhull_hull_template` / `openhull_hull_model`（Stage 2 接线轮
 > 新增）、`openhull_hull_ffd` / `openhull_hull_unfold`（A 轮
 > 新增）、`openhull_hull_kn` / `_loading` / `_damage` / `_strength`
-> （Stage 3.7 新增）与 `openhull_calcbook`
-> （Stage 4.1 新增，工具面 17→18）**尚未随
+> （Stage 3.7 新增）、`openhull_calcbook`（Stage 4.1 新增）与
+> `openhull_hull_stl` / `openhull_mercier_savitsky` / `openhull_manoeuvring`
+> （Stage 2/3 收口接入，工具面 18→21）**尚未随
 > v1.11.0 发布**——照上面安装命令装 `@v1.11.0` 的环境里没有它们；要用请
 > 从 `@main` 源码安装（`uv tool install "git+...@main" --extra mcp`），
 > 或等下一个发布标签。

@@ -49,6 +49,8 @@ MCP_TOOLS = {
     # Stage 3 engineering deeper water (KN / loading / damage / strength)
     "openhull_hull_kn", "openhull_hull_loading",
     "openhull_hull_damage", "openhull_hull_strength",
+    # Stage 2/3 closure tools (CFD STL + Mercier-Savitsky + Nomoto K/T)
+    "openhull_hull_stl", "openhull_mercier_savitsky", "openhull_manoeuvring",
 }
 
 
@@ -380,7 +382,11 @@ def test_stage37_tool_descriptions_ride_the_server_surface():
     except ImportError:
         pytest.skip("openhull[mcp] extra not installed")
     by_name = {t.name: t for t in tools}
-    for name in ("openhull_hull_kn", "openhull_hull_loading",
-                 "openhull_hull_damage", "openhull_hull_strength"):
+    for name in (
+        "openhull_hull_kn", "openhull_hull_loading",
+        "openhull_hull_damage", "openhull_hull_strength",
+        "openhull_hull_stl", "openhull_mercier_savitsky",
+        "openhull_manoeuvring",
+    ):
         assert name in by_name, name
         assert by_name[name].description

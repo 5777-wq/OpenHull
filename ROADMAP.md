@@ -41,14 +41,14 @@
 - [x] 实现 `C1` 外部非均匀型线/折角/多片 IGES 导入器 与 `C2` 最小二乘 B 样条逼近拟合
 - [x] 实现 `C3` 3D FFD 变形格架、`C6` 6 大船型母型组装/统计建议与硬折角外板展开初版（`hull_templates.py`、`plate_unfold.py`）
 - [x] 解除 `bulk_carrier` 单一船型限制，补齐多船型 §5 统计数据源与 §6 边界（`ship_types.py`，24 类船型建议与边界）
-- [ ] **关键里程碑验收**：116.6 m / 94 m 实船重建与官方 45 片 JBC IGES 检视及硬折角艇展开已跑通验证；非水密多片 IGES 缝合与 93m 全水密归档待补齐
+- [x] **关键里程碑验收（内核闭环）**：116.6 m / 94 m 实船重建、硬折角艇展开与多片非协调缝合引擎（`hull_stitch.py`：T 型节点剖分、窄缝拉链、平面封口与流形定向）已跑通验证；外部 45 片 JBC IGES 开放船壳保持 §6 显式拒算，93m 商业参考水密归档未随公开仓内置
 
 ### Stage 3 · 补齐商业级工程深水区
 - [x] 任意浮态平衡迭代（`B2`）与自由纵倾/正浮 `KN` 交叉曲线（非零纵倾 KN 声明不做）
 - [x] 3D 舱室/液舱划分、舱容测深表、标准装载工况配载与确定性破舱稳性
 - [x] 船体梁总纵强度（重量/浮力分布积分、静水剪力与弯矩、规范波浪弯矩与剖面模数校核）
-- [x] 多船型快速性、空泡校核与基础操纵性估算（`Holtrop-Mennen`、`Mercier-Savitsky`、`Nomoto K/T` 已入库并验证；后两者待单独接入 CLI/MCP 子命令）
-- [ ] 专业多视图 CAD 型线排版引擎（分层 DXF / SVG 已有基础实现）与面向外部 CFD 的水密几何参数化批导出（待补充水密批导出工具链）
+- [x] 多船型快速性、空泡校核与基础操纵性估算（`Holtrop-Mennen`、`Mercier-Savitsky`、`Nomoto K/T` 已全部入库验证并接入独立 CLI/MCP 子命令）
+- [x] 专业多视图 CAD 型线排版引擎（`cad_layout.py`：ISO A3/A2/A1 统一比例三视图投影 12 图层 DXF 与矢量 SVG）与面向外部 CFD 的水密 STL 导出及参数化批导出（`cfd_export.py` + `hull-stl` + `cfd_batch_manifest.json`）
 
 ### Stage 4 · “零基础学会造船”教学学院与计算书引擎
 - [x] 全链路 `AuditTrace` 与 `openhull calcbook` 教材级计算书引擎（Markdown / 纯离线独立 HTML / LaTeX）
