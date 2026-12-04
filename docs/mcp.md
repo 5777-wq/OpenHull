@@ -99,11 +99,11 @@ Claude Desktop 相同的 JSON（字段名以该 harness 文档为准；stdio +
 |---|---|---|
 | `openhull_version` | 版本与可选扩展（seakeeping/mcp）是否可用 | 秒 |
 | `openhull_check` | 任务书预检：主尺度 + 守卫带秒级判定 | 秒 |
-| `openhull_run` | 完整设计链：主尺度→重量→静水力→IS Code 稳性→阻力推进→螺旋桨→耐波性，出报告/DXF/图 | 分钟 |
+| `openhull_run` | 完整设计链：主尺度→重量→静水力→IS Code 稳性→阻力推进→螺旋桨→耐波性，默认随附报告/布置 DXF/静水力图与工程三视图 PDF+DXF | 分钟 |
 | `openhull_optimize` | L/B × B/T × Cb 网格扫描找可行方案 | 分钟级，随网格立方增长 |
 | `openhull_rao` | 零速刚体 RAO（需 seakeeping 扩展） | 分钟级，随周期数增长 |
-| `openhull_hull_register` | 把一条船（型值表 CSV 或母型）登记进共享台账，发 `hull_id` 句柄 | 秒级 |
-| `openhull_hull_lines` | 按句柄切真型线（站线/水线/纵剖线/斜剖线，可镜像拼环）；支持 `cad_dxf`/`svg`/`sheet`/`scale_denom` 输出统一比例 ISO A3/A2/A1 三视图 12 图层 CAD 图纸；点数组只落文件不进上下文 | 秒~十秒级 |
+| `openhull_hull_register` | 把一条船（型值表 CSV / 散点 XYZ TXT / 母型）登记进共享台账，发 `hull_id` 句柄；支持 `scattered=True` 宽容散点站线导入 | 秒级 |
+| `openhull_hull_lines` | 按句柄切真型线（站线/水线/纵剖线/斜剖线，可镜像拼环）；支持 `cad_dxf`/`svg`/`pdf`/`dwg`/`sheet`/`scale_denom` 输出统一比例 ISO A3/A2/A1 三视图 12 图层 CAD 图纸；点数组只落文件不进上下文 | 秒~十秒级 |
 | `openhull_hull_attitude` | 按句柄算带纵倾水线面的排水量/浮心/水线面要素（双路径互校） | 十秒级 |
 | `openhull_hull_iges` | 按句柄导出曲面蒙皮 IGES 实体 128 | 秒~十秒级 |
 | `openhull_hull_template` | 参数化造船：注册母型（series60/jbc）→母船缩放→Lackenby 调 Cb/LCB→入台账；可选船型统计适配建议（建议性） | 十秒级 |
@@ -118,14 +118,16 @@ Claude Desktop 相同的 JSON（字段名以该 harness 文档为准；stdio +
 | `openhull_hull_stl` | 面向外部 CFD 的水密二进制/ASCII STL 导出与参数化批导出（`batch_cb` / `batch_lcb` / `scale_factor` / 可选 IGES，输出 `cfd_batch_manifest.json`；开放网格 §6 拒算） | 秒~十秒级 |
 | `openhull_mercier_savitsky` | 方尾过渡/半滑行快艇阻力回归（Mercier–Savitsky 1973，$Fr_\nabla \in [1, 2]$、$\mathbb{M} \in [4, 9]$；已修正教材表 9-2 七处误印；真滑行域 §6 拒算） | 秒 |
 | `openhull_manoeuvring` | 野本一阶操纵性 `K/T` 指数：10 导数 YAML Eq.(2-14) 正向计算或实船试验 `K/T` 反算 + Table 2-2 合理性校核；**仅给主尺度 L/B/T 显式 §6 拒算** | 秒 |
+| `openhull_hull_subdiv` | DELFTship 风格带折角权重的 Catmull-Clark 细分建模核：从 `subdiv_chine` / `subdiv_bulbous` / `subdiv_barge` 预设或自定义控制网 YAML/JSON 直出闭环水密外壳、三视图矢量 PDF / DXF / CFD STL 并登记台账 | 秒~十秒级 |
 
 > **版本提示**：`openhull_hull_*` 句柄工具（Stage 1 起）、
 > `openhull_hull_template` / `openhull_hull_model`（Stage 2 接线轮
 > 新增）、`openhull_hull_ffd` / `openhull_hull_unfold`（A 轮
 > 新增）、`openhull_hull_kn` / `_loading` / `_damage` / `_strength`
 > （Stage 3.7 新增）、`openhull_calcbook`（Stage 4.1 新增）与
-> `openhull_hull_stl` / `openhull_mercier_savitsky` / `openhull_manoeuvring`
-> （Stage 2/3 收口接入，工具面 18→21）**尚未随
+> `openhull_hull_stl` / `openhull_mercier_savitsky` /
+> `openhull_manoeuvring` / `openhull_hull_subdiv`
+> （工具面已扩至 **22** 项）**尚未随
 > v1.11.0 发布**——照上面安装命令装 `@v1.11.0` 的环境里没有它们；要用请
 > 从 `@main` 源码安装（`uv tool install "git+...@main" --extra mcp`），
 > 或等下一个发布标签。

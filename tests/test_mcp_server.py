@@ -49,8 +49,9 @@ MCP_TOOLS = {
     # Stage 3 engineering deeper water (KN / loading / damage / strength)
     "openhull_hull_kn", "openhull_hull_loading",
     "openhull_hull_damage", "openhull_hull_strength",
-    # Stage 2/3 closure tools (CFD STL + Mercier-Savitsky + Nomoto K/T)
+    # Stage 2/3 closure tools (CFD STL + Mercier-Savitsky + Nomoto K/T + Catmull-Clark subdiv)
     "openhull_hull_stl", "openhull_mercier_savitsky", "openhull_manoeuvring",
+    "openhull_hull_subdiv",
 }
 
 
@@ -135,7 +136,8 @@ def test_tool_run_full_chain_ok_with_live_artifacts(run_doc):
     assert doc["result"]["displacement_t"] > 0
     expected = {"taskbook", "result.json", "design_report.md",
                 "ga_schematic.dxf", "ga_schematic.png",
-                "hydrostatic_curves.png"}
+                "hydrostatic_curves.png",
+                "lines_plan_engineering.pdf", "lines_plan_engineering.dxf"}
     assert expected <= set(doc["artifacts"])
     for name in expected:
         path = doc["artifacts"][name]
@@ -386,7 +388,7 @@ def test_stage37_tool_descriptions_ride_the_server_surface():
         "openhull_hull_kn", "openhull_hull_loading",
         "openhull_hull_damage", "openhull_hull_strength",
         "openhull_hull_stl", "openhull_mercier_savitsky",
-        "openhull_manoeuvring",
+        "openhull_manoeuvring", "openhull_hull_subdiv",
     ):
         assert name in by_name, name
         assert by_name[name].description
