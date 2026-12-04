@@ -39,6 +39,13 @@ const state = {
   showWireframe: false,
   showSurfaceLines: false,   // clean painted hull first; 型线 toggle on demand
   xrayHull: false,
+  showFairness: false,
+  showSubdivCage: true,
+  subdivNet: null,
+  fairnessMeshes: [],
+  subdivCageGroup: null,
+  subdivNodeMeshes: [],
+  selectedSubdivVert: 0,
   pointerTool: "orbit", // "orbit" | "pan"
   hydroCtrl: null,
   trimCtrl: null,
@@ -156,6 +163,26 @@ async function api(path, signal, hint) {
     let msg = `拒绝：${e.field || "?"} = ${e.value ?? "?"}\n` +
               `允许范围：${e.allowed || "?"}\n理由：${e.why || "?"}`;
     if (hint) msg += `\n操作提示：${hint}`;
+    showError(msg);
+    const err = new Error("api refusal");
+    err.isRefusal = true;
+    throw err;
+  }
+  clearError();
+  return doc;
+}
+
+async function apiPost(path, payload) {
+  const res = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const doc = await res.json();
+  if (!doc.ok) {
+    const e = doc.error || {};
+    const msg = `拒绝：${e.field || "?"} = ${e.value ?? "?"}\n` +
+                `允许范围：${e.allowed || "?"}\n理由：${e.why || "?"}`;
     showError(msg);
     const err = new Error("api refusal");
     err.isRefusal = true;
@@ -537,7 +564,9 @@ function buildSubGeom(posAttr, faceList, flipWinding) {
 }
 
 function updateHullSurfaceStyle() {
+  const fairnessMode = Boolean(state.showFairness && state.fairnessMeshes.length);
   for (const m of state.outerMeshes) {
+    m.visible = !fairnessMode;
     const mat = m.material;
     if (state.xrayHull) {
       mat.transparent = true;
@@ -550,8 +579,11 @@ function updateHullSurfaceStyle() {
     }
     mat.needsUpdate = true;
   }
+  for (const fm of state.fairnessMeshes) {
+    fm.visible = fairnessMode;
+  }
   for (const m of state.innerMeshes) {
-    m.visible = !state.xrayHull;
+    m.visible = !state.xrayHull && !fairnessMode;
   }
   if (state.deckCapMesh) {
     // the deck stays closed (owner verdict: the toggle earned nothing);
@@ -561,6 +593,9 @@ function updateHullSurfaceStyle() {
     dmat.opacity = state.xrayHull ? 0.16 : 1.0;
     dmat.depthWrite = !state.xrayHull;
     dmat.needsUpdate = true;
+  }
+  if (state.subdivCageGroup) {
+    state.subdivCageGroup.visible = Boolean(state.showSubdivCage);
   }
 }
 
@@ -576,6 +611,9 @@ function showHull(meshDoc, snapshot) {
   state.hullGroup = null;
   state.outerMeshes = [];
   state.innerMeshes = [];
+  state.fairnessMeshes = [];
+  state.subdivCageGroup = null;
+  state.subdivNodeMeshes = [];
   state.deckCapMesh = null;
   state.dockShadowPlane = null;
   state.lines3dGroup = null;
@@ -759,6 +797,42 @@ function showHull(meshDoc, snapshot) {
   );
   hullGroup.add(creaseLines);
 
+  if (Array.isArray(meshDoc.fairness) && meshDoc.fairness.length === vertices.length) {
+    const nVerts = vertices.length;
+    const cols = new Float32Array(nVerts * 3);
+    const cTmp = new THREE.Color();
+    for (let vi = 0; vi < nVerts; vi++) {
+      const kVal = Math.min(1.0, Math.abs(Number(meshDoc.fairness[vi] || 0)) / 0.28);
+      if (kVal < 0.35) {
+        cTmp.setHex(0x6ea8fe).lerp(new THREE.Color(0x34d399), kVal / 0.35);
+      } else if (kVal < 0.72) {
+        cTmp.setHex(0x34d399).lerp(new THREE.Color(0xf59e0b), (kVal - 0.35) / 0.37);
+      } else {
+        cTmp.setHex(0xf59e0b).lerp(new THREE.Color(0xef4444), (kVal - 0.72) / 0.28);
+      }
+      cols[vi * 3] = cTmp.r;
+      cols[vi * 3 + 1] = cTmp.g;
+      cols[vi * 3 + 2] = cTmp.b;
+    }
+    const fGeom = new THREE.BufferGeometry();
+    fGeom.setAttribute("position", posAttr);
+    fGeom.setAttribute("color", new THREE.BufferAttribute(cols, 3));
+    fGeom.setIndex(faces.flat());
+    fGeom.computeVertexNormals();
+    const fMesh = new THREE.Mesh(
+      fGeom,
+      new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: 0.45,
+        metalness: 0.06,
+        side: THREE.DoubleSide,
+      })
+    );
+    fMesh.visible = Boolean(state.showFairness);
+    hullGroup.add(fMesh);
+    state.fairnessMeshes.push(fMesh);
+  }
+
   state.hullGroup = hullGroup;
   updateHullSurfaceStyle();
   scene3d.add(hullGroup);
@@ -845,6 +919,7 @@ function showHull(meshDoc, snapshot) {
   setActiveCamBtn("iso");
 
   $("viewportTitle").textContent = `三维船体 · ${state.hullId}`;
+  if (state.subdivNet) renderSubdivCage3d(state.subdivNet, span);
   showWater(snapshot.draft_m, state.trim, state.heel);
   drawCompartments();
 }
@@ -1110,6 +1185,9 @@ function disposeHullStage() {
   state.hullGroup = null;
   state.outerMeshes = [];
   state.innerMeshes = [];
+  state.fairnessMeshes = [];
+  state.subdivCageGroup = null;
+  state.subdivNodeMeshes = [];
   state.deckCapMesh = null;
   state.hullWire = null;
   state.lines3dGroup = null;
@@ -1132,6 +1210,10 @@ function setHullPanelsVisible(visible) {
     const el = document.getElementById(id);
     if (el) el.hidden = !visible;
   }
+  const subSec = $("subdivSection");
+  if (subSec) subSec.hidden = !visible || !state.subdivNet;
+  const subBtn = $("subdivCageBtn");
+  if (subBtn) subBtn.hidden = !visible || !state.subdivNet;
   $("snapshotBtn").hidden = !visible;
   const note = document.getElementById("modelNote");
   if (note) note.hidden = visible;
@@ -1792,7 +1874,7 @@ function selectLinkedCurve(kind, curve, forceSelect = false) {
 
 function pickHull3dCurve(e) {
   const canvas = $("glCanvas");
-  if (!canvas || !camera3d || !state.outerMeshes.length || !state.linesGroups) return;
+  if (!canvas || !camera3d || !state.outerMeshes.length) return;
   const rect = canvas.getBoundingClientRect();
   if (rect.width <= 1 || rect.height <= 1) return;
   const ndc = new THREE.Vector2(
@@ -1801,6 +1883,16 @@ function pickHull3dCurve(e) {
   );
   const raycaster = new THREE.Raycaster();
   raycaster.setFromCamera(ndc, camera3d);
+
+  // Pick editable subdivision control-cage sphere handles before shell curve lookup
+  if (state.subdivCageGroup && state.subdivCageGroup.visible && state.subdivNodeMeshes.length) {
+    const nodeHits = raycaster.intersectObjects(state.subdivNodeMeshes, false);
+    if (nodeHits.length && Number.isInteger(nodeHits[0].object.userData?.subdivVertId)) {
+      selectSubdivVertex(nodeHits[0].object.userData.subdivVertId);
+      return;
+    }
+  }
+  if (!state.linesGroups) return;
   const hits = raycaster.intersectObjects(state.outerMeshes, false);
   if (!hits.length) return;
   const localPt = state.hullGroup
@@ -2632,6 +2724,7 @@ async function refreshHull() {
   const doc = await api(`/api/hull/${encodeURIComponent(state.hullId)}`);
   state.snapshot = doc.snapshot;
   state.mesh = doc.mesh;
+  state.subdivNet = doc.subdiv || null;
   const snap = doc.snapshot;
   renderVesselDims(snap);
   resetLinesView();
@@ -2667,6 +2760,7 @@ async function refreshHull() {
 
   updateHudAttitude();
   showHull(doc.mesh, doc.snapshot);
+  syncSubdivPanel(state.subdivNet, doc.mesh?.fairness);
   setHullPanelsVisible(true);
   // A轮: prefill the plate-unfold window from this ship's principals
   // but do NOT auto-run it - the default window sits midship where a
@@ -3072,6 +3166,45 @@ async function init() {
     if (state.hullWire) state.hullWire.visible = state.showWireframe;
   });
 
+  $("fairnessBtn")?.addEventListener("click", () => {
+    state.showFairness = !state.showFairness;
+    const btn = $("fairnessBtn");
+    btn.setAttribute("aria-pressed", String(state.showFairness));
+    btn.classList.toggle("is-active", state.showFairness);
+    updateHullSurfaceStyle();
+  });
+
+  $("subdivCageBtn")?.addEventListener("click", () => {
+    state.showSubdivCage = !state.showSubdivCage;
+    const btn = $("subdivCageBtn");
+    btn.setAttribute("aria-pressed", String(state.showSubdivCage));
+    btn.classList.toggle("is-active", state.showSubdivCage);
+    updateHullSurfaceStyle();
+  });
+
+  $("importHullBtn")?.addEventListener("click", () => $("importFileInput")?.click());
+  $("importFileInput")?.addEventListener("change", handleImportFileChange);
+  $("newHullBtn")?.addEventListener("click", () => {
+    const modal = $("newHullModal");
+    if (modal) modal.hidden = false;
+  });
+  $("tmplCancelBtn")?.addEventListener("click", () => {
+    const modal = $("newHullModal");
+    if (modal) modal.hidden = true;
+  });
+  $("tmplCreateBtn")?.addEventListener("click", handleCreateTemplateHull);
+
+  $("exportPdfBtn")?.addEventListener("click", () => exportCadOrCfdFile("pdf"));
+  $("exportDxfBtn")?.addEventListener("click", () => exportCadOrCfdFile("dxf"));
+  $("exportSvgBtn")?.addEventListener("click", () => exportCadOrCfdFile("svg"));
+  $("exportStlBtn")?.addEventListener("click", () => exportCadOrCfdFile("stl"));
+
+  $("subdivVertSelect")?.addEventListener("change", () => {
+    selectSubdivVertex(Number($("subdivVertSelect").value || 0));
+  });
+  $("subdivApplyBtn")?.addEventListener("click", handleSubdivVertexApply);
+  $("subdivCreaseBtn")?.addEventListener("click", handleSubdivCreaseToggle);
+
   $("hullSelect").addEventListener("change", async () => {
     state.hullId = $("hullSelect").value;
     clearError();
@@ -3126,6 +3259,210 @@ async function init() {
   await loadTeachingPack();
   await refreshHullList(false);
   initLiveSync();
+}
+
+function collectSubdivEdges(net) {
+  if (!net || !Array.isArray(net.faces)) return [];
+  const creaseSet = new Set(
+    (net.crease_edges || []).map((e) => `${Math.min(e[0], e[1])}:${Math.max(e[0], e[1])}`)
+  );
+  const edgeMap = new Map();
+  for (const f of net.faces) {
+    for (let k = 0; k < f.length; k++) {
+      const a = f[k], b = f[(k + 1) % f.length];
+      const u = Math.min(a, b), v = Math.max(a, b);
+      const key = `${u}:${v}`;
+      if (!edgeMap.has(key)) edgeMap.set(key, { u, v, crease: creaseSet.has(key) });
+    }
+  }
+  return Array.from(edgeMap.values());
+}
+
+function renderSubdivCage3d(net, span) {
+  if (!state.hullGroup || !net) return;
+  if (state.subdivCageGroup) {
+    state.hullGroup.remove(state.subdivCageGroup);
+    disposeObject(state.subdivCageGroup);
+  }
+  const cageGroup = new THREE.Group();
+  const verts = net.vertices || [];
+  const edges = collectSubdivEdges(net);
+  const smoothPos = [];
+  const creasePos = [];
+  for (const e of edges) {
+    const va = verts[e.u], vb = verts[e.v];
+    if (!va || !vb) continue;
+    const dst = e.crease ? creasePos : smoothPos;
+    dst.push(va[0], va[1], va[2], vb[0], vb[1], vb[2]);
+    if (net.symmetry === "port_starboard") {
+      dst.push(va[0], -va[1], va[2], vb[0], -vb[1], vb[2]);
+    }
+  }
+  const addLineSeg = (arr, color, opacity) => {
+    if (!arr.length) return;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.Float32BufferAttribute(arr, 3));
+    cageGroup.add(new THREE.LineSegments(
+      g,
+      new THREE.LineBasicMaterial({ color, transparent: true, opacity })
+    ));
+  };
+  addLineSeg(smoothPos, 0x38bdf8, 0.55);
+  addLineSeg(creasePos, 0xf59e0b, 0.92);
+
+  const nodeGeom = new THREE.SphereGeometry(Math.max(0.18, (span || 40) * 0.011), 12, 10);
+  const nodes = [];
+  for (let i = 0; i < verts.length; i++) {
+    const isSel = i === state.selectedSubdivVert;
+    const mat = new THREE.MeshBasicMaterial({ color: isSel ? 0xfbbf24 : 0x38bdf8 });
+    const sp = new THREE.Mesh(nodeGeom, mat);
+    sp.position.set(verts[i][0], verts[i][1], verts[i][2]);
+    if (isSel) sp.scale.setScalar(1.45);
+    sp.userData.subdivVertId = i;
+    cageGroup.add(sp);
+    nodes.push(sp);
+  }
+  cageGroup.visible = Boolean(state.showSubdivCage);
+  state.hullGroup.add(cageGroup);
+  state.subdivCageGroup = cageGroup;
+  state.subdivNodeMeshes = nodes;
+}
+
+function selectSubdivVertex(vid) {
+  const net = state.subdivNet;
+  if (!net || !net.vertices || vid < 0 || vid >= net.vertices.length) return;
+  state.selectedSubdivVert = vid;
+  const sel = $("subdivVertSelect");
+  if (sel) sel.value = String(vid);
+  const v = net.vertices[vid];
+  if ($("subdivX")) $("subdivX").value = v[0].toFixed(3);
+  if ($("subdivY")) $("subdivY").value = v[1].toFixed(3);
+  if ($("subdivZ")) $("subdivZ").value = v[2].toFixed(3);
+  for (const sp of state.subdivNodeMeshes) {
+    const hit = sp.userData?.subdivVertId === vid;
+    sp.material.color.setHex(hit ? 0xfbbf24 : 0x38bdf8);
+    sp.scale.setScalar(hit ? 1.45 : 1.0);
+  }
+}
+
+function syncSubdivPanel(net, fairnessArr) {
+  const sec = $("subdivSection");
+  const btn = $("subdivCageBtn");
+  if (!net) {
+    if (sec) sec.hidden = true;
+    if (btn) btn.hidden = true;
+    return;
+  }
+  if (sec) sec.hidden = false;
+  if (btn) btn.hidden = false;
+  if (Array.isArray(fairnessArr) && fairnessArr.length && $("subdivFairnessBadge")) {
+    const rms = Math.sqrt(fairnessArr.reduce((acc, v) => acc + v * v, 0) / fairnessArr.length);
+    $("subdivFairnessBadge").textContent = `高斯角亏 RMS ${rms.toFixed(3)} rad`;
+  }
+  const sel = $("subdivVertSelect");
+  if (sel) {
+    sel.innerHTML = (net.vertices || [])
+      .map((v, i) => `<option value="${i}">V${i} (${v[0].toFixed(1)}, ${v[1].toFixed(1)}, ${v[2].toFixed(1)})</option>`)
+      .join("");
+    const safeIdx = Math.min(Math.max(0, state.selectedSubdivVert || 0), Math.max(0, (net.vertices || []).length - 1));
+    selectSubdivVertex(safeIdx);
+  }
+  const edgeSel = $("subdivEdgeSelect");
+  if (edgeSel) {
+    const edges = collectSubdivEdges(net);
+    edgeSel.innerHTML = edges
+      .map((e) => `<option value="${e.u}:${e.v}">E(${e.u}-${e.v})${e.crease ? " [折角]" : ""}</option>`)
+      .join("");
+  }
+}
+
+async function handleImportFileChange(e) {
+  const file = e.target?.files?.[0];
+  if (!file) return;
+  try {
+    const text = await file.text();
+    const doc = await apiPost("/api/import", { filename: file.name, text });
+    if (doc.kind === "iges_model" && doc.model_id) {
+      await refreshModelList();
+      $("modelSelect").value = doc.model_id;
+      await showModel(doc.model_id);
+    } else if (doc.hull_id) {
+      state.modelId = "";
+      state.hullId = doc.hull_id;
+      await refreshHullList(true);
+    }
+  } finally {
+    e.target.value = "";
+  }
+}
+
+async function handleCreateTemplateHull() {
+  const parent = $("tmplParent")?.value || "subdiv_chine";
+  const hullId = ($("tmplHullId")?.value || "").trim();
+  const payload = {
+    parent,
+    hull_id: hullId || undefined,
+    lpp_m: Number($("tmplLpp")?.value || 48),
+    beam_m: Number($("tmplBeam")?.value || 9.6),
+    depth_m: Number($("tmplDepth")?.value || 4.8),
+    draft_m: Number($("tmplDraft")?.value || 3.0),
+    cb: ($("tmplCb")?.value || "").trim() ? Number($("tmplCb").value) : null,
+  };
+  const doc = await apiPost("/api/template", payload);
+  const modal = $("newHullModal");
+  if (modal) modal.hidden = true;
+  if (doc.hull_id) {
+    state.modelId = "";
+    state.hullId = doc.hull_id;
+    await refreshHullList(true);
+  }
+}
+
+async function handleSubdivVertexApply() {
+  if (!state.hullId || !state.subdivNet) return;
+  const vid = Number($("subdivVertSelect")?.value || 0);
+  const xyz = [
+    Number($("subdivX")?.value || 0),
+    Number($("subdivY")?.value || 0),
+    Number($("subdivZ")?.value || 0),
+  ];
+  await apiPost("/api/subdiv/edit", { hull_id: state.hullId, vertex_id: vid, xyz });
+  await refreshHull();
+}
+
+async function handleSubdivCreaseToggle() {
+  if (!state.hullId || !state.subdivNet) return;
+  const val = $("subdivEdgeSelect")?.value || "";
+  const parts = val.split(":");
+  if (parts.length !== 2) return;
+  await apiPost("/api/subdiv/edit", {
+    hull_id: state.hullId,
+    toggle_crease: [Number(parts[0]), Number(parts[1])],
+  });
+  await refreshHull();
+}
+
+async function exportCadOrCfdFile(fmt) {
+  if (!state.hullId || state.modelId) return;
+  const url = `/api/hull/${encodeURIComponent(state.hullId)}/export/${encodeURIComponent(fmt)}`;
+  const res = await fetch(url);
+  if (!res.ok) {
+    const doc = await res.json().catch(() => ({}));
+    const e = doc.error || {};
+    showError(`拒绝：${e.field || fmt} = ${e.value ?? "?"}\n允许范围：${e.allowed || "?"}\n理由：${e.why || res.statusText}`);
+    return;
+  }
+  clearError();
+  const blob = await res.blob();
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = fmt === "stl" ? `${state.hullId}.stl` : `${state.hullId}_lines.${fmt}`;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    URL.revokeObjectURL(a.href);
+    a.remove();
+  }, 1500);
 }
 
 init();

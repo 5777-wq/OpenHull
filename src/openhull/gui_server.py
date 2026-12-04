@@ -26,13 +26,14 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import tempfile
 import threading
 import time
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import as_file, files
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 import numpy as np
 
@@ -49,7 +50,14 @@ from .intersections import (
     parse_plane_spec,
     skin_mesh,
 )
-from .model_registry import load_registry, registry_path_for
+from .model_registry import (
+    get_subdiv_cage,
+    load_registry,
+    register_model,
+    registry_path_for,
+    save_subdiv_cage,
+    subdiv_path_for,
+)
 from .plate_unfold import table_panel_grid, unfold_panel
 from .spec import SpecValidationError
 from .stability import gz_curve, intact_stability_criteria
@@ -251,6 +259,8 @@ class GuiServer:
         # fingerprint, nu, nv) -> mesh doc; assembling 45 patches costs
         # seconds, the cache keeps slider-free model browsing instant
         self._model_cache: dict[tuple, dict] = {}
+        self._subdiv_mesh_cache: dict[tuple, tuple] = {}
+        self._fairness_cache: dict[tuple, list[float]] = {}
 
         class Handler(_GuiHandler):
             pass
@@ -284,6 +294,83 @@ class GuiServer:
         with self._cache_lock:
             self._rings_cache[key] = rings
         return rings
+
+    def invalidate_hull(self, hull_id: str) -> None:
+        """Drop cached meshes, lines, rings, and stability for ``hull_id``."""
+        with self._cache_lock:
+            self._ws_cache = None
+            for cache in (
+                self._mesh_cache,
+                self._groups_cache,
+                self._lines_cache,
+                self._rings_cache,
+                self._stability_cache,
+                self._subdiv_mesh_cache,
+                self._fairness_cache,
+            ):
+                for key in [k for k in cache if k and k[0] == hull_id]:
+                    del cache[key]
+
+    def subdiv_cage(self, hull_id: str):
+        """Return ``SubdivControlNet`` if ``hull_id`` has an editable cage sidecar."""
+        from .subdiv_hull import SubdivControlNet
+
+        sfile = subdiv_path_for(self.workspace)
+        raw = get_subdiv_cage(sfile, hull_id)
+        if raw is None:
+            return None
+        return SubdivControlNet.from_dict(raw)
+
+    def subdiv_model_mesh(self, hull_id: str, net) -> tuple:
+        """Return cached subdivided ModelMesh + vertex/face lists + fairness."""
+        sig = hashlib.sha256(
+            json.dumps(net.to_dict(), sort_keys=True).encode("utf-8")
+        ).hexdigest()
+        key = (hull_id, sig)
+        with self._cache_lock:
+            cached = self._subdiv_mesh_cache.get(key)
+        if cached is not None:
+            return cached
+        from .subdiv_hull import subdiv_fairness_metrics, subdiv_to_model_mesh
+
+        mm = subdiv_to_model_mesh(net)
+        verts_list = [[float(c) for c in v] for v in mm.vertices]
+        faces_list = [[int(a), int(b), int(c)] for a, b, c in mm.triangles]
+        fair = subdiv_fairness_metrics(mm)
+        res = (mm, verts_list, faces_list, fair)
+        with self._cache_lock:
+            self._subdiv_mesh_cache[key] = res
+        return res
+
+    def hull_fairness(self, hull_id: str, table) -> list[float]:
+        """Compute per-vertex fairness metric (angle deficit) matching displayed mesh."""
+        net = self.subdiv_cage(hull_id)
+        if net is not None:
+            _mm, _vl, _fl, fair = self.subdiv_model_mesh(hull_id, net)
+            return list(fair["vertex_fairness"])
+        sig = self._table_sig(table)
+        key = (hull_id, sig, MESH_NU, MESH_NV)
+        with self._cache_lock:
+            cached = self._fairness_cache.get(key)
+        if cached is not None:
+            return cached
+        from .hull_mesh import ModelMesh
+        from .subdiv_hull import subdiv_fairness_metrics
+
+        _mesh, verts, faces = self.hull_bundle(hull_id, table)
+        mm = ModelMesh(
+            vertices=np.asarray(verts, dtype=float),
+            triangles=np.asarray(faces, dtype=np.int64),
+            patch_images=("hull",),
+            patch_spans=((0, len(verts)),),
+            symmetry={"mode": "port_starboard", "y_offset_m": 0.0},
+            grid_shapes=(),
+        )
+        fair = subdiv_fairness_metrics(mm)
+        vals = list(fair["vertex_fairness"])
+        with self._cache_lock:
+            self._fairness_cache[key] = vals
+        return vals
 
     def hull_bundle(self, hull_id: str, table) -> tuple:
         """Return cached (mesh, verts, faces) for ``table``, building once."""
@@ -320,6 +407,19 @@ class GuiServer:
     def hull_lines_groups(self, hull_id: str, table, spec: str) -> dict:
         """Return cached lines groups for ``(hull_id, table, spec)``."""
         sig = self._table_sig(table)
+        net = self.subdiv_cage(hull_id)
+        if net is not None:
+            from .hull_stitch import cut_triangle_mesh
+
+            mm, _vl, _fl, _fair = self.subdiv_model_mesh(hull_id, net)
+            planes = parse_plane_spec(spec, table)
+            raw = []
+            for pl in planes:
+                try:
+                    raw.extend(cut_triangle_mesh(mm.vertices, mm.triangles, pl))
+                except SpecValidationError:
+                    continue
+            return curves_for_drawing(raw)
         key = (hull_id, sig, spec, MESH_NU, MESH_NV)
         with self._cache_lock:
             cached = self._lines_cache.get(key)
@@ -572,6 +672,282 @@ class _GuiHandler(BaseHTTPRequestHandler):
 
     # ------------------------------------------------------------- routes
 
+    def _read_json_body(self, max_bytes: int = 8 * 1024 * 1024) -> dict:
+        raw_len = self.headers.get("Content-Length") or "0"
+        try:
+            n_bytes = int(raw_len)
+        except ValueError as err:
+            raise _ApiError("Content-Length", raw_len, "positive byte length", str(err)) from err
+        if n_bytes <= 0 or n_bytes > max_bytes:
+            raise _ApiError(
+                "body_bytes", n_bytes, f"1..{max_bytes} bytes",
+                "JSON upload payload missing or exceeds 8 MB safety bound.",
+            )
+        raw = self.rfile.read(n_bytes)
+        try:
+            doc = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as err:
+            raise _ApiError("body", "<json>", "valid UTF-8 JSON object", str(err)) from err
+        if not isinstance(doc, dict):
+            raise _ApiError("body", type(doc).__name__, "JSON object", "expected JSON object.")
+        return doc
+
+    def _send_bytes(
+        self, body: bytes, content_type: str, *, filename: str | None = None,
+    ) -> None:
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            if filename:
+                safe = "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in filename)
+                self.send_header("Content-Disposition", f'attachment; filename="{safe}"')
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            return
+
+    def _unique_hull_id(self, ws: Workspace, preferred: str) -> str:
+        stem = "".join(
+            ch if (ch.isalnum() or ch in "_-") else "_"
+            for ch in (preferred or "hull").strip()
+        ).strip("_") or "hull"
+        if stem not in ws.hull_ids():
+            return stem
+        idx = 2
+        while f"{stem}_{idx}" in ws.hull_ids():
+            idx += 1
+        return f"{stem}_{idx}"
+
+    def do_POST(self) -> None:  # noqa: N802 (stdlib API)
+        path = urlparse(self.path).path
+        try:
+            body = self._read_json_body()
+            ws_path = Path(self.server_ref.workspace)
+            ws = Workspace.load(ws_path) if ws_path.is_file() else Workspace()
+
+            if path == "/api/import":
+                self._post_import(ws, ws_path, body)
+            elif path == "/api/template":
+                self._post_template(ws, ws_path, body)
+            elif path == "/api/subdiv/edit":
+                self._post_subdiv_edit(ws, ws_path, body)
+            else:
+                raise _ApiError(
+                    "route", path,
+                    "/api/import, /api/template, or /api/subdiv/edit",
+                    "unknown POST workbench route.",
+                )
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            return
+        except (SpecValidationError, _ApiError) as error:
+            self._refuse(error, 400)
+        except Exception as error:  # noqa: BLE001
+            self._refuse(error, 500)
+
+    def _post_import(self, ws: Workspace, ws_path: Path, body: dict) -> None:
+        from .geometry import load_offsets_csv
+        from .hull_import import load_scattered_offsets
+        from .hull_model import HullModel
+        from .subdiv_hull import SubdivControlNet, subdiv_to_offsets_table
+
+        filename = str(body.get("filename") or "uploaded_hull.csv")
+        text = str(body.get("text") or "")
+        if not text.strip():
+            raise SpecValidationError(
+                "file content", "<empty>", "non-empty hull CSV, IGES, or subdiv JSON/YAML",
+                "the uploaded file is empty.",
+            )
+        ext = Path(filename).suffix.lower()
+        explicit_id = str(body.get("hull_id") or "").strip()
+
+        if ext in (".igs", ".iges"):
+            model_dir = ws_path.parent / "imported_models"
+            model_dir.mkdir(parents=True, exist_ok=True)
+            safe_stem = self._unique_hull_id(ws, explicit_id or Path(filename).stem)
+            iges_file = model_dir / f"{safe_stem}{ext}"
+            iges_file.write_text(text, encoding="utf-8")
+            model = HullModel.from_iges(str(iges_file), name=safe_stem)
+            mm = model.to_model_mesh(nu=MODEL_NU, nv=MODEL_NV)
+            lo, hi = mm.bounds()
+            reg_id = safe_stem
+            reg_path = registry_path_for(ws_path)
+            existing = set(load_registry(reg_path)["models"])
+            idx = 2
+            while reg_id in existing:
+                reg_id = f"{safe_stem}_{idx}"
+                idx += 1
+            register_model(reg_path, reg_id, {
+                "file": str(iges_file.resolve()),
+                "name": model.name,
+                "patch_count": len(model.patches()),
+                "symmetry": model.symmetry.to_dict(),
+                "bounds_model_units": {
+                    "min": [round(float(v), 3) for v in lo],
+                    "max": [round(float(v), 3) for v in hi],
+                },
+            })
+            self._send_json({
+                "ok": True,
+                "kind": "iges_model",
+                "model_id": reg_id,
+                "patch_count": len(model.patches()),
+            })
+            return
+
+        # Subdivision JSON/YAML control net
+        is_subdiv = ext in (".json", ".yaml", ".yml") or ('"vertices"' in text and '"faces"' in text)
+        if is_subdiv:
+            import yaml
+
+            parsed = yaml.safe_load(text)
+            if isinstance(parsed, dict) and "vertices" in parsed and "faces" in parsed:
+                net = SubdivControlNet.from_dict(parsed)
+                hull_id = explicit_id or self._unique_hull_id(ws, net.name or Path(filename).stem)
+                table = subdiv_to_offsets_table(net, draft_m=body.get("draft"))
+                snap = ws.register_hull(table, hull_id, label=str(body.get("label") or net.name))
+                ws.save(ws_path)
+                save_subdiv_cage(subdiv_path_for(ws_path), hull_id, net.to_dict())
+                self.server_ref.invalidate_hull(hull_id)
+                self._send_json({
+                    "ok": True,
+                    "kind": "subdiv",
+                    "hull_id": hull_id,
+                    "snapshot": snap.to_dict(),
+                })
+                return
+
+        # CSV / scattered XYZ offsets
+        hull_id = explicit_id or self._unique_hull_id(ws, Path(filename).stem)
+        lpp = float(body["lpp_m"]) if body.get("lpp_m") else None
+        beam = float(body["beam_m"]) if body.get("beam_m") else None
+        draft = float(body["draft_m"]) if body.get("draft_m") else None
+        audit: dict | None = None
+        if lpp is not None and beam is not None and draft is not None and "," in text and "station_m" not in text.lower():
+            # Allow classic DTMB matrix CSV when explicit L/B/T provided
+            first_row = [ln for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("#")][0]
+            if len([t for t in first_row.split(",") if t.strip()]) > 3:
+                with tempfile.TemporaryDirectory(prefix="openhull_gui_dtmb_") as td:
+                    p = Path(td) / "dtmb.csv"
+                    p.write_text(text, encoding="utf-8")
+                    table = load_offsets_csv(str(p), lpp=lpp, beam=beam, draft=draft)
+                audit = {"format": "dtmb_csv", "lpp_m": lpp, "beam_m": beam, "draft_m": draft}
+            else:
+                table, audit = load_scattered_offsets(text, is_text=True, lpp=lpp, beam=beam, draft=draft)
+        else:
+            table, audit = load_scattered_offsets(text, is_text=True, lpp=lpp, beam=beam, draft=draft)
+        snap = ws.register_hull(table, hull_id, label=str(body.get("label") or hull_id), draft=draft)
+        ws.save(ws_path)
+        self.server_ref.invalidate_hull(hull_id)
+        self._send_json({
+            "ok": True,
+            "kind": "offsets",
+            "hull_id": hull_id,
+            "import_audit": audit,
+            "snapshot": snap.to_dict(),
+        })
+
+    def _post_template(self, ws: Workspace, ws_path: Path, body: dict) -> None:
+        from .hull_templates import build_template
+        from .subdiv_hull import SUBDIV_PRESETS, preset_subdiv_hull, subdiv_to_offsets_table
+
+        parent = str(body.get("parent") or "subdiv_chine").strip()
+        hull_id = str(body.get("hull_id") or "").strip() or self._unique_hull_id(ws, parent)
+        lpp_m = float(body.get("lpp_m") or 60.0)
+        beam_m = float(body.get("beam_m") or 12.0)
+        draft_m = float(body.get("draft_m") or 4.0)
+        depth_m = float(body.get("depth_m") or max(draft_m * 1.45, draft_m + 1.5))
+
+        if parent in SUBDIV_PRESETS:
+            net = preset_subdiv_hull(
+                parent,
+                lpp_m=lpp_m, beam_m=beam_m, depth_m=depth_m,
+                draft_m=draft_m, levels=int(body.get("levels") or 3),
+                name=hull_id,
+            )
+            table = subdiv_to_offsets_table(net, draft_m=draft_m)
+            snap = ws.register_hull(table, hull_id, label=str(body.get("label") or parent), draft=draft_m)
+            ws.save(ws_path)
+            save_subdiv_cage(subdiv_path_for(ws_path), hull_id, net.to_dict())
+            self.server_ref.invalidate_hull(hull_id)
+            self._send_json({
+                "ok": True, "kind": "subdiv", "hull_id": hull_id,
+                "snapshot": snap.to_dict(), "subdiv": net.to_dict(),
+            })
+            return
+
+        cb = float(body["cb"]) if body.get("cb") not in (None, "", 0, 0.0) else None
+        lcb = float(body["lcb_pct"]) if body.get("lcb_pct") not in (None, "") else None
+        tb = build_template(
+            parent,
+            lpp_m=lpp_m, beam_m=beam_m, draft_m=draft_m,
+            target_cb=cb, target_lcb_pct=lcb,
+            ship_type=body.get("ship_type"),
+        )
+        snap = ws.register_hull(tb.table, hull_id, label=str(body.get("label") or parent), draft=draft_m)
+        ws.save(ws_path)
+        self.server_ref.invalidate_hull(hull_id)
+        self._send_json({
+            "ok": True, "kind": "template", "hull_id": hull_id,
+            "snapshot": snap.to_dict(), "template": tb.to_dict(),
+        })
+
+    def _post_subdiv_edit(self, ws: Workspace, ws_path: Path, body: dict) -> None:
+        from .subdiv_hull import SubdivControlNet, _canon_edge, subdiv_to_offsets_table
+
+        hull_id = str(body.get("hull_id") or "").strip()
+        ws.hull(hull_id)  # §6 refusal if unknown handle
+        net = self.server_ref.subdiv_cage(hull_id)
+        if net is None:
+            raise SpecValidationError(
+                "hull_id", hull_id, "a subdivision-backed hull with editable control cage",
+                f"'{hull_id}' is an offsets/NURBS hull, not a Catmull-Clark control cage.",
+            )
+
+        if isinstance(body.get("net"), dict):
+            net = SubdivControlNet.from_dict(body["net"])
+        elif body.get("vertex_id") is not None and isinstance(body.get("xyz"), (list, tuple)):
+            vid = int(body["vertex_id"])
+            xyz = body["xyz"]
+            if len(xyz) != 3:
+                raise SpecValidationError("xyz", xyz, "[x, y, z] triple", "vertex coordinates require 3 numbers.")
+            net = net.moved_vertex(vid, (float(xyz[0]), float(xyz[1]), float(xyz[2])))
+        elif isinstance(body.get("toggle_crease"), (list, tuple)) and len(body["toggle_crease"]) == 2:
+            ek = _canon_edge(int(body["toggle_crease"][0]), int(body["toggle_crease"][1]))
+            creases = set(net.crease_edges)
+            if ek in creases:
+                creases.remove(ek)
+            else:
+                creases.add(ek)
+            net = SubdivControlNet(
+                name=net.name, vertices=net.vertices, faces=net.faces,
+                crease_edges=frozenset(creases), symmetry=net.symmetry,
+                levels=net.levels, draft_m=net.draft_m,
+            )
+        else:
+            raise _ApiError(
+                "subdiv_edit", body,
+                "one of 'net', ('vertex_id' + 'xyz'), or 'toggle_crease'",
+                "specify which control vertex or crease edge to modify.",
+            )
+
+        table = subdiv_to_offsets_table(net, draft_m=net.draft_m)
+        snap = ws.update_hull(table, hull_id, draft=min(float(net.draft_m or table.waterlines[-1]), float(table.waterlines[-1])))
+        ws.save(ws_path)
+        save_subdiv_cage(subdiv_path_for(ws_path), hull_id, net.to_dict())
+        self.server_ref.invalidate_hull(hull_id)
+        _mm, _vl, _fl, fair = self.server_ref.subdiv_model_mesh(hull_id, net)
+        self._send_json({
+            "ok": True,
+            "hull_id": hull_id,
+            "snapshot": snap.to_dict(),
+            "control_net": net.to_dict(),
+            "fairness": {
+                "rms_angle_deficit_rad": fair["rms_angle_deficit_rad"],
+                "mean_laplacian_roughness_m": fair["mean_laplacian_roughness_m"],
+            },
+        })
+
     def do_GET(self) -> None:  # noqa: N802 (stdlib API)
         path = urlparse(self.path).path
         try:
@@ -674,16 +1050,127 @@ class _GuiHandler(BaseHTTPRequestHandler):
             doc = {"ok": True, "snapshot": snapshot.to_dict()}
             if self._query().get("mesh", "1") == "1":
                 table = ws.table(hull_id)
-                _mesh, verts_list, faces_list = self.server_ref.hull_bundle(
-                    hull_id, table)
-                doc["mesh"] = {
-                    "vertices": verts_list,
-                    "faces": faces_list,
-                    "face_groups": self.server_ref.hull_face_groups(
-                        hull_id, table),
-                    "calibre": {"nu": MESH_NU, "nv": MESH_NV},
-                }
+                net = self.server_ref.subdiv_cage(hull_id)
+                if net is not None:
+                    _mm, verts_list, faces_list, fair = self.server_ref.subdiv_model_mesh(
+                        hull_id, net,
+                    )
+                    doc["mesh"] = {
+                        "vertices": verts_list,
+                        "faces": faces_list,
+                        "face_groups": {"skin": [0, len(faces_list)]},
+                        "fairness": fair["vertex_fairness"],
+                        "calibre": {"subdiv_levels": int(net.levels)},
+                    }
+                    doc["subdiv"] = net.to_dict()
+                else:
+                    _mesh, verts_list, faces_list = self.server_ref.hull_bundle(
+                        hull_id, table)
+                    doc["mesh"] = {
+                        "vertices": verts_list,
+                        "faces": faces_list,
+                        "face_groups": self.server_ref.hull_face_groups(
+                            hull_id, table),
+                        "fairness": self.server_ref.hull_fairness(hull_id, table),
+                        "calibre": {"nu": MESH_NU, "nv": MESH_NV},
+                    }
             self._send_json(doc)
+        elif action == "subdiv":
+            net = self.server_ref.subdiv_cage(hull_id)
+            if net is None:
+                raise _ApiError(
+                    "hull_id", hull_id, "a subdivision-backed hull",
+                    f"'{hull_id}' has no subdivision control cage.",
+                )
+            _mm, _vl, _fl, fair = self.server_ref.subdiv_model_mesh(hull_id, net)
+            self._send_json({
+                "ok": True,
+                "hull_id": hull_id,
+                "control_net": net.to_dict(),
+                "fairness": {
+                    "rms_angle_deficit_rad": fair["rms_angle_deficit_rad"],
+                    "mean_laplacian_roughness_m": fair["mean_laplacian_roughness_m"],
+                },
+            })
+        elif action.startswith("export/"):
+            fmt = action.removeprefix("export/").strip().lower()
+            if fmt not in ("pdf", "dxf", "svg", "stl", "dwg"):
+                raise _ApiError(
+                    "export format", fmt, "one of pdf, dxf, svg, stl, dwg",
+                    "unsupported CAD/CFD export format.",
+                )
+            query = self._query()
+            sheet = query.get("sheet", "A2").upper()
+            table = ws.table(hull_id)
+            net = self.server_ref.subdiv_cage(hull_id)
+            with tempfile.TemporaryDirectory(prefix="openhull_gui_exp_") as td:
+                tdir = Path(td)
+                if fmt == "stl":
+                    from .cfd_export import export_hull_stl
+
+                    out_stl = tdir / f"{hull_id}.stl"
+                    if net is not None:
+                        mm, _vl, _fl, _fair = self.server_ref.subdiv_model_mesh(hull_id, net)
+                        export_hull_stl(mm, out_stl, binary=True, solid_name=hull_id)
+                    else:
+                        export_hull_stl(table, out_stl, binary=True, solid_name=hull_id)
+                    self._send_bytes(out_stl.read_bytes(), "application/octet-stream", filename=out_stl.name)
+                    return
+
+                from .cad_layout import (
+                    save_engineering_lines_dwg,
+                    save_engineering_lines_dxf,
+                    save_engineering_lines_pdf,
+                    save_engineering_lines_svg,
+                )
+
+                curves_arg = None
+                principals_arg = {
+                    "lpp_m": float(snapshot.lpp_m),
+                    "beam_m": float(snapshot.beam_m),
+                    "draft_m": float(snapshot.draft_m),
+                    "cb": float(snapshot.cb),
+                    "displacement_m3": float(snapshot.volume_m3),
+                }
+                if net is not None:
+                    from .hull_stitch import cut_triangle_mesh
+                    from .intersections import CutPlane
+
+                    mm, _vl, _fl, _fair = self.server_ref.subdiv_model_mesh(hull_id, net)
+                    x_lo, x_hi = float(mm.vertices[:, 0].min()), float(mm.vertices[:, 0].max())
+                    z_lo, z_hi = float(mm.vertices[:, 2].min()), float(mm.vertices[:, 2].max())
+                    hb = 0.5 * float(snapshot.beam_m)
+                    planes = (
+                        [CutPlane("station", x_lo + (x_hi - x_lo) * f, 1.0, 0.0, 0.0, -(x_lo + (x_hi - x_lo) * f), f"ST{f:.2f}")
+                         for f in (0.02, 0.08, 0.15, 0.25, 0.38, 0.50, 0.62, 0.75, 0.85, 0.92, 0.98)]
+                        + [CutPlane("waterline", z_lo + (z_hi - z_lo) * f, 0.0, 0.0, 1.0, -(z_lo + (z_hi - z_lo) * f), f"WL{f:.2f}")
+                           for f in (0.08, 0.22, 0.40, 0.60, 0.80, 0.96)]
+                        + [CutPlane("buttock", hb * f, 0.0, 1.0, 0.0, -(hb * f), f"BT{f:.2f}")
+                           for f in (0.20, 0.45, 0.70, 0.90)]
+                    )
+                    cuts = []
+                    for pl in planes:
+                        try:
+                            cuts.extend(cut_triangle_mesh(mm.vertices, mm.triangles, pl))
+                        except SpecValidationError:
+                            continue
+                    curves_arg = curves_for_drawing(cuts)
+                    table_arg = None
+                else:
+                    table_arg = table
+
+                out_file = tdir / f"{hull_id}_lines.{fmt}"
+                title = f"{unquote(snapshot.label or hull_id)} LINES PLAN"
+                writers = {
+                    "pdf": (save_engineering_lines_pdf, "application/pdf"),
+                    "dxf": (save_engineering_lines_dxf, "application/dxf"),
+                    "svg": (save_engineering_lines_svg, "image/svg+xml; charset=utf-8"),
+                    "dwg": (save_engineering_lines_dwg, "application/acad"),
+                }
+                fn, mime = writers[fmt]
+                fn(table_arg, out_file, sheet=sheet, title=title,
+                   curves=curves_arg, principals=principals_arg)
+                self._send_bytes(out_file.read_bytes(), mime, filename=out_file.name)
         elif action == "lines":
             query = self._query()
             table = ws.table(hull_id)

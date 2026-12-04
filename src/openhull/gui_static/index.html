@@ -42,6 +42,9 @@
     </div>
   </div>
   <div class="top-actions">
+    <input type="file" id="importFileInput" accept=".csv,.txt,.dat,.igs,.iges,.json,.yaml,.yml" hidden>
+    <button id="importHullBtn" type="button" title="导入偏移表 CSV / 散点 TXT / 多片 IGES / 细分控制网 JSON">导入船型</button>
+    <button id="newHullBtn" type="button" title="按主尺度一键新建母型或 DELFTship 风格折角/球鼻艏细分船型">新建 / 捏船</button>
     <label class="mode-toggle" for="modeTeaching" title="切换工程简报或教学原理注释">
       <input type="checkbox" id="modeTeaching">
       <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
@@ -80,6 +83,8 @@
           <button type="button" id="surfaceLinesBtn" class="hud-toggle" aria-pressed="false" title="在船壳表面显示真实型线">型线</button>
           <button type="button" id="xrayBtn" class="hud-toggle" aria-pressed="false" title="船壳半透明透视（方便查看对侧型线）">透视</button>
           <button type="button" id="wireframeBtn" class="hud-toggle" aria-pressed="false" title="显示或隐藏船壳三角网格">网格</button>
+          <button type="button" id="fairnessBtn" class="hud-toggle" aria-pressed="false" title="用离散高斯曲率热图检查船体表面光顺度">曲率光顺</button>
+          <button type="button" id="subdivCageBtn" class="hud-toggle" aria-pressed="true" hidden title="显示或隐藏细分控制笼顶点与折角边">控制网</button>
         </div>
       </div>
       <div id="hint3d">左键按所选「旋转/平移」拖动 · 单击船壳联动型线 · 滚轮放大缩小 · Shift/中键平移 · 双击复位</div>
@@ -99,6 +104,12 @@
             <span class="legend-item"><i class="swatch swatch-buttock"></i>纵剖线</span>
             <span class="legend-item"><i class="swatch swatch-diagonal"></i>斜剖线</span>
             <span class="legend-item"><i class="swatch swatch-cut"></i>当前水线</span>
+          </div>
+          <div class="lines-export-pills" aria-label="一键交付图纸导出">
+            <button type="button" id="exportPdfBtn" class="lines-reset-btn" title="下载统一比例 ISO A2 矢量 PDF 正式型线图">导出 PDF</button>
+            <button type="button" id="exportDxfBtn" class="lines-reset-btn" title="下载 12 图层 R2018 CAD DXF">DXF</button>
+            <button type="button" id="exportSvgBtn" class="lines-reset-btn" title="下载可打印矢量 SVG">SVG</button>
+            <button type="button" id="exportStlBtn" class="lines-reset-btn" title="下载水密 CFD 二进制 STL">STL</button>
           </div>
           <button type="button" id="resetLinesBtn" class="lines-reset-btn" title="型线图滚轮缩放与拖动平移后的复位">型线复位</button>
         </div>
@@ -157,6 +168,30 @@
       <table id="stabilityTable" class="data-table"></table>
     </section>
 
+    <section class="panel-section" id="subdivSection" hidden>
+      <div class="section-head">
+        <h2>细分控制网捏型</h2>
+        <span id="subdivFairnessBadge" class="val-pill">—</span>
+      </div>
+      <div class="subdiv-row">
+        <label class="unfold-field">控制顶点（可在 3D 画面直接点选）
+          <select id="subdivVertSelect" class="unfold-input"></select>
+        </label>
+      </div>
+      <div class="subdiv-xyz">
+        <label class="unfold-field">X (m)<input type="number" step="0.2" id="subdivX" class="unfold-input"></label>
+        <label class="unfold-field">Y (m)<input type="number" step="0.1" id="subdivY" class="unfold-input"></label>
+        <label class="unfold-field">Z (m)<input type="number" step="0.1" id="subdivZ" class="unfold-input"></label>
+        <button type="button" id="subdivApplyBtn" class="unfold-btn">更新</button>
+      </div>
+      <div class="subdiv-edge-row">
+        <label class="unfold-field">控制边折角（Crease）
+          <select id="subdivEdgeSelect" class="unfold-input"></select>
+        </label>
+        <button type="button" id="subdivCreaseBtn" class="unfold-btn">切换折角</button>
+      </div>
+    </section>
+
     <section class="panel-section" id="unfoldCard">
       <div class="section-head">
         <h2>板材展开预览</h2>
@@ -210,6 +245,47 @@
       </div>
     </section>
   </aside>
+</div>
+
+<div id="newHullModal" class="studio-modal" role="dialog" aria-modal="true" aria-labelledby="studioModalTitle" hidden>
+  <div class="studio-card">
+    <div class="studio-head">
+      <h2 id="studioModalTitle">按主尺度新建 / 细分造型</h2>
+      <button type="button" id="tmplCancelBtn" class="lines-reset-btn">关闭</button>
+    </div>
+    <div class="studio-grid">
+      <label class="unfold-field studio-wide">船型内核与母型
+        <select id="tmplParent" class="unfold-input">
+          <option value="subdiv_chine">硬折角高速艇（Catmull-Clark 折角细分）</option>
+          <option value="subdiv_bulbous">球鼻艏货船（Catmull-Clark 细分控制网）</option>
+          <option value="subdiv_barge">折角平底驳船（Catmull-Clark 细分控制网）</option>
+          <option value="series60_digitised">Series 60 经典母型（Lackenby 调型）</option>
+          <option value="jbc_analytic">JBC 好望角型散货船母型（Lackenby 调型）</option>
+        </select>
+      </label>
+      <label class="unfold-field studio-wide">船型句柄 ID（留空自动生成）
+        <input type="text" id="tmplHullId" class="unfold-input" placeholder="例如 workboat_48m" spellcheck="false">
+      </label>
+      <label class="unfold-field">垂线间长 Lpp (m)
+        <input type="number" step="0.5" id="tmplLpp" class="unfold-input" value="48">
+      </label>
+      <label class="unfold-field">型宽 B (m)
+        <input type="number" step="0.2" id="tmplBeam" class="unfold-input" value="9.6">
+      </label>
+      <label class="unfold-field">型深 D (m)
+        <input type="number" step="0.1" id="tmplDepth" class="unfold-input" value="4.8">
+      </label>
+      <label class="unfold-field">设计吃水 T (m)
+        <input type="number" step="0.1" id="tmplDraft" class="unfold-input" value="3.0">
+      </label>
+      <label class="unfold-field studio-wide">目标方形系数 Cb（可选，仅用于母型调型）
+        <input type="number" step="0.01" id="tmplCb" class="unfold-input" placeholder="留空按默认母型">
+      </label>
+    </div>
+    <div class="studio-actions">
+      <button type="button" id="tmplCreateBtn" class="unfold-btn">立即生成并加载</button>
+    </div>
+  </div>
 </div>
 
 <script src="/static/three.min.js"></script>
