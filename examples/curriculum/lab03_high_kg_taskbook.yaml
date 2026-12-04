@@ -1,0 +1,47 @@
+# =============================================================================
+# OpenHull 实训实验三任务书（LAB-03）— 高重心（甲板堆货过大）稳性失效对比案例
+# 对比基准：examples/taskbook_bulk_carrier.yaml (KG = 13.29 m, GM ≈ 5.40 m)
+# 本算例仅把重心抬高到 KG = 18.60 m（逼近 KM），用于演示初稳性不足与 IMO IS Code 拒格
+# =============================================================================
+schema_version: 1
+taskbook_id: LAB-03-HIGH-KG
+title: "Capesize bulk carrier high-KG stability degradation lab"
+status: "curriculum lab 03 — stability margin failure demonstration"
+ship_type: bulk_carrier
+
+units:
+  length: m
+  volume: m3
+  mass: t
+  speed: kn
+  power: kW
+  angle: deg
+
+performance:
+  resistance_method: holtrop_mennen
+
+requirements:
+  deadweight_t: 149920
+  service_speed_kn: 14.5
+  kg_m: 18.60                      # 刻意抬高重心（基准为 13.29 m）
+  trading_area: unrestricted
+  drafts:
+    design_draft_m: 16.500
+    scantling_draft_m: 16.500
+
+constraints:
+  block_coefficient_design: 0.8580
+  freeboard:
+    actual_m: 8.500
+    rule: "ICLL 1966 Type B (as amended)"
+  stability:
+    rule: "IMO 2008 IS Code (complete stability)"
+    flooding_angle_deg: null
+
+propeller:
+  blades_z: 5
+  expanded_area_ratio: 0.50
+  rpm: 127
+  shaft_immersion_m: 8.5
+  shaft_efficiency: 0.98
+  relative_rotative_eff: 0.982

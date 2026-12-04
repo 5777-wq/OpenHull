@@ -1,0 +1,49 @@
+# =============================================================================
+# OpenHull 实训实验一任务书（LAB-01）— 45,000 t 灵便型散货船主尺度与重量平衡
+# =============================================================================
+schema_version: 1
+taskbook_id: LAB-01
+title: "Handymax 45,000 DWT bulk carrier curriculum baseline"
+status: "curriculum lab 01 — teaching baseline"
+ship_type: bulk_carrier
+
+units:
+  length: m
+  volume: m3
+  mass: t
+  speed: kn
+  power: kW
+  angle: deg
+
+performance:
+  resistance_method: holtrop_mennen
+
+requirements:
+  deadweight_t: 45000
+  service_speed_kn: 15.0
+  kg_m: 9.50
+  trading_area: unrestricted
+  drafts:
+    design_draft_m: 11.60
+    scantling_draft_m: 11.60
+
+constraints:
+  block_coefficient_design: 0.800
+  freeboard:
+    actual_m: 4.80
+    rule: "ICLL 1966 Type B (as amended)"
+  stability:
+    rule: "IMO 2008 IS Code (complete stability)"
+
+propeller:
+  blades_z: 4
+  expanded_area_ratio: 0.55
+  rpm: 105
+  shaft_immersion_m: 6.0
+  shaft_efficiency: 0.98
+  relative_rotative_eff: 0.99
+
+seakeeping:
+  speed_loss:
+    beaufort: 6
+    direction: head

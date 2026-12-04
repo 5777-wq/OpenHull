@@ -1,0 +1,27 @@
+# =============================================================================
+# OpenHull 实训实验五装载文件（LAB-05）— Series 60 280m 改装散货船典型装载工况
+# 配合 default_bulk_carrier_arrangement 默认分舱（Cargo Hold 1..5 + Peak Tanks）
+# =============================================================================
+condition:
+  name: "LAB05 Partial Ballast & Cargo Departure"
+  lightship:
+    weight_t: 32000.0
+    lcg_m: 136.0
+    vcg_m: 11.2
+    tcg_m: 0.0
+  items:
+    - compartment: "Cargo Hold 2"
+      fill_ratio: 0.75
+      density_t_m3: 0.85
+    - compartment: "Cargo Hold 3"
+      fill_ratio: 0.80
+      density_t_m3: 0.85
+    - compartment: "Cargo Hold 4"
+      fill_ratio: 0.75
+      density_t_m3: 0.85
+    - compartment: "Fore Peak Tank"
+      fill_ratio: 0.50
+      density_t_m3: 1.025
+    - compartment: "Aft Peak Tank"
+      fill_ratio: 0.45
+      density_t_m3: 1.025
