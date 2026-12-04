@@ -57,13 +57,20 @@ __all__ = [
     "tool_calcbook",
     "tool_check",
     "tool_hull_attitude",
+    "tool_hull_damage",
     "tool_hull_ffd",
     "tool_hull_iges",
+    "tool_hull_kn",
     "tool_hull_lines",
+    "tool_hull_loading",
     "tool_hull_model",
     "tool_hull_register",
+    "tool_hull_stl",
+    "tool_hull_strength",
     "tool_hull_template",
     "tool_hull_unfold",
+    "tool_manoeuvring",
+    "tool_mercier_savitsky",
     "tool_optimize",
     "tool_rao",
     "tool_run",
@@ -530,6 +537,10 @@ def tool_hull_lines(
     dxf: bool = False,
     mode: str = "engineering",
     output_dir: str = "",
+    cad_dxf: bool = False,
+    svg: bool = False,
+    sheet: str = "A2",
+    scale_denom: int = 0,
     timeout_s: int = _DEFAULT_TIMEOUT_S["hull"],
 ) -> str:
     """Cut true lines-plan curves for a registered hull handle.
@@ -537,16 +548,10 @@ def tool_hull_lines(
     ``planes``: comma-separated kind@value tokens — station / waterline /
     buttock take one value (m), diagonal takes diagonal@height@angle_deg
     (e.g. ``waterline@8,station@140,diagonal@2@45``).  ``mirror`` also
-    cuts the y->-y side and merges the halves.  The stdout JSON carries
-    compact per-curve summaries ONLY; the full point arrays land in an
-    artifact JSON file when ``curve_file`` is true (never into the model
-    context).  ``mode="teaching"`` attaches plain-language notes and the
-    governing sources; the default engineering contract stays compact.
-    Artifacts land in ``output_dir`` (default ``<cwd>/openhull_out/
-    hull_lines`` — a PERSISTENT directory: the pre-A轮 default wrote
-    into the call's temp dir, which the cleanup deleted before the
-    artifact list was assembled, so deliveries silently vanished).
-    Needs the same ``workspace`` ledger path the hull was registered in.
+    cuts the y->-y side and merges the halves.  ``dxf`` emits the legacy
+    lines-plan DXF; ``cad_dxf`` and ``svg`` invoke the unified-scale ISO
+    A3/A2/A1 engineering drafting layout engine (shared datum scale,
+    title block, principal particulars table, Lpp/T dimensions).
     """
     out_dir = _default_out(output_dir, "hull_lines")
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -565,6 +570,18 @@ def tool_hull_lines(
             dxf_path = out_dir / "lines_plan.dxf"
             argv += ["--dxf", str(dxf_path)]
             artifacts["lines_plan.dxf"] = dxf_path
+        if cad_dxf:
+            cad_path = out_dir / "lines_plan_engineering.dxf"
+            argv += ["--cad-dxf", str(cad_path), "--sheet", sheet]
+            if scale_denom > 0:
+                argv += ["--scale-denom", str(scale_denom)]
+            artifacts["lines_plan_engineering.dxf"] = cad_path
+        if svg:
+            svg_path = out_dir / "lines_plan_engineering.svg"
+            argv += ["--svg", str(svg_path), "--sheet", sheet]
+            if scale_denom > 0:
+                argv += ["--scale-denom", str(scale_denom)]
+            artifacts["lines_plan_engineering.svg"] = svg_path
         run = _run_cli(argv, cwd=Path(tmp), timeout_s=timeout_s)
     return _payload(run, artifacts=artifacts)
 
@@ -655,32 +672,39 @@ def tool_hull_model(
     workspace: str = "",
     nu: int = 24,
     nv: int = 24,
+    diagnose_seams: bool = False,
+    stitch: bool = False,
+    weld_tol: float = 1e-5,
+    gap_tol: float = 0.0,
+    cap_planar: bool = False,
+    stl_out: str = "",
     timeout_s: int = _DEFAULT_TIMEOUT_S["hull"],
 ) -> str:
-    """Inspect a multi-patch model file (IGES entity-128 surfaces).
-
-    Output: patch count, symmetry mode and the as-modelled bounding box
-    (the file's OWN units, declared — the official JBC archive is
-    millimetres at model scale 1:40; no conversion is applied).  With
-    ``mesh_out`` (a file path) the assembled full-hull mesh is also
-    exported as JSON (vertices + triangles).  With ``register``
-    (a model id) the model is ALSO put under that handle in the model
-    registry beside the ``workspace`` ledger, which is what the local
-    GUI renders (``openhull gui`` shows registered models as
-    patch-coloured views) — raw models still never enter the ledger
-    itself.  Errors (missing/broken file) refuse with the four
-    elements via the CLI's stderr.
-    """
+    """Inspect (and optionally stitch/STL-export) a multi-patch IGES model."""
     argv = ["hull-model", file]
     if mesh_out:
         argv += ["--mesh", mesh_out]
+    if diagnose_seams:
+        argv.append("--diagnose-seams")
+    if stitch:
+        argv += ["--stitch", "--weld-tol", str(weld_tol),
+                 "--gap-tol", str(gap_tol)]
+        if cap_planar:
+            argv.append("--cap-planar")
+    elif weld_tol != 1e-5:
+        argv += ["--weld-tol", str(weld_tol)]
+    artifacts: dict[str, Path] = {}
+    if stl_out:
+        stl_p = Path(stl_out)
+        argv += ["--stl", str(stl_p)]
+        artifacts[stl_p.name] = stl_p
     with tempfile.TemporaryDirectory(prefix="openhull_mcp_model_") as tmp:
         ws_path = _workspace_arg(workspace, tmp) if register else None
         if register:
             argv += ["--register", register, "--workspace", ws_path]
         argv += ["--nu", str(nu), "--nv", str(nv)]
         run = _run_cli(argv, cwd=Path.cwd(), timeout_s=timeout_s)
-    payload = _payload(run)
+    payload = _payload(run, artifacts=artifacts)
     if register and not workspace:
         # the registry handle just written dies with the temp ledger's
         # sibling unless the caller pins the workspace path
@@ -1001,6 +1025,115 @@ def tool_hull_strength(
     return _payload(run)
 
 
+def tool_hull_stl(
+    hull_id: str,
+    workspace: str = "",
+    ascii_stl: bool = False,
+    scale_factor: float = 1.0,
+    nu: int = 120,
+    nv: int = 48,
+    batch_cb: str = "",
+    batch_lcb: str = "",
+    with_iges: bool = False,
+    output_dir: str = "",
+    timeout_s: int = _DEFAULT_TIMEOUT_S["hull"],
+) -> str:
+    """Export watertight CFD STL or parametric CFD batch + manifest."""
+    out_dir = _default_out(output_dir, "hull_stl")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="openhull_mcp_stl_") as tmp:
+        ws_path = _workspace_arg(workspace, tmp)
+        argv = [
+            "hull-stl", hull_id, "--workspace", ws_path,
+            "--scale", str(scale_factor), "--nu", str(nu), "--nv", str(nv),
+        ]
+        if ascii_stl:
+            argv.append("--ascii")
+        artifacts: dict[str, Path] = {}
+        if batch_cb or batch_lcb:
+            bdir = out_dir / f"{hull_id}_batch"
+            argv += ["--batch-dir", str(bdir)]
+            if batch_cb:
+                argv += ["--batch-cb", batch_cb]
+            if batch_lcb:
+                argv += ["--batch-lcb", batch_lcb]
+            if with_iges:
+                argv.append("--with-iges")
+            artifacts["cfd_batch_manifest.json"] = bdir / "cfd_batch_manifest.json"
+        else:
+            stl_path = out_dir / f"{hull_id}.stl"
+            argv += ["--out", str(stl_path)]
+            artifacts[f"{hull_id}.stl"] = stl_path
+        run = _run_cli(argv, cwd=Path(tmp), timeout_s=timeout_s)
+    return _payload(run, artifacts=artifacts)
+
+
+def tool_mercier_savitsky(
+    lpp_m: float,
+    beam_m: float,
+    draft_m: float,
+    displacement_m3: float,
+    speed_ms: float,
+    half_entry_angle_deg: float,
+    transom_area_m2: float,
+    midship_section_area_m2: float,
+    cb: float | None = None,
+    timeout_s: int = _DEFAULT_TIMEOUT_S["hull"],
+) -> str:
+    """Mercier-Savitsky (1973) transition-craft resistance (Fr_vol 1..2, M 4..9)."""
+    argv = [
+        "mercier-savitsky",
+        "--lpp", str(lpp_m),
+        "--beam", str(beam_m),
+        "--draft", str(draft_m),
+        "--displacement-m3", str(displacement_m3),
+        "--speed", str(speed_ms),
+        "--half-entry", str(half_entry_angle_deg),
+        "--transom-area", str(transom_area_m2),
+        "--midship-area", str(midship_section_area_m2),
+    ]
+    if cb is not None:
+        argv += ["--cb", str(cb)]
+    with tempfile.TemporaryDirectory(prefix="openhull_mcp_ms_") as tmp:
+        run = _run_cli(argv, cwd=Path(tmp), timeout_s=timeout_s)
+    return _payload(run)
+
+
+def tool_manoeuvring(
+    lpp_m: float,
+    k_per_s_per_rad: float | None = None,
+    t_s: float | None = None,
+    v0_ms: float | None = None,
+    derivatives_yaml: str = "",
+    ship_type: str = "",
+    rudder_deg: float = 15.0,
+    beam_m: float | None = None,
+    draft_m: float | None = None,
+    timeout_s: int = _DEFAULT_TIMEOUT_S["hull"],
+) -> str:
+    """Nomoto K/T indices from measured trials or 10 derivatives (refuses L/B/T alone)."""
+    with tempfile.TemporaryDirectory(prefix="openhull_mcp_mn_") as tmp:
+        argv = ["manoeuvring", "--lpp", str(lpp_m), "--rudder-deg", str(rudder_deg)]
+        if derivatives_yaml:
+            dpath = Path(tmp) / "derivatives.yaml"
+            dpath.write_text(derivatives_yaml, encoding="utf-8")
+            argv += ["--derivatives", str(dpath)]
+        if k_per_s_per_rad is not None:
+            argv += ["--k", str(k_per_s_per_rad)]
+        if t_s is not None:
+            argv += ["--t", str(t_s)]
+        if v0_ms is not None:
+            argv += ["--speed", str(v0_ms)]
+        if ship_type:
+            argv += ["--ship-type", ship_type]
+        if beam_m is not None:
+            argv += ["--beam", str(beam_m)]
+        if draft_m is not None:
+            argv += ["--draft", str(draft_m)]
+        run = _run_cli(argv, cwd=Path(tmp), timeout_s=timeout_s)
+    return _payload(run)
+
+
 def taskbook_template_text() -> str:
     """Return the packaged task book template (JBC-anchored example).
 
@@ -1065,7 +1198,13 @@ def build_server():
             "returns the still-water and IACS/CCS rule-wave shear / "
             "bending with the deck and keel stress verdicts (the "
             "trochoidal static-wave route is a teaching equivalent that "
-            "differs by a factor 1.62 and is never mixed in). " +
+            "differs by a factor 1.62 and is never mixed in); "
+            "openhull_hull_stl exports watertight CFD STL (or a parametric "
+            "variant batch); openhull_mercier_savitsky evaluates pre-planing "
+            "transom craft resistance; openhull_manoeuvring computes Nomoto "
+            "K/T indices from measured trials or 10 derivatives (explicitly "
+            "refusing L/B/T alone); openhull_calcbook exports structured "
+            "engineering calculation books with step-by-step audit traces. " +
             "The toolchain "
             "refuses out-of-applicability inputs with a stated reason — "
             "never bypass a refusal by editing the guard; fix the task "
@@ -1090,11 +1229,14 @@ def build_server():
         (tool_hull_template, "openhull_hull_template"),
         (tool_hull_model, "openhull_hull_model"),
         (tool_hull_ffd, "openhull_hull_ffd"),
+        (tool_hull_stl, "openhull_hull_stl"),
         (tool_hull_unfold, "openhull_hull_unfold"),
         (tool_hull_kn, "openhull_hull_kn"),
         (tool_hull_loading, "openhull_hull_loading"),
         (tool_hull_damage, "openhull_hull_damage"),
         (tool_hull_strength, "openhull_hull_strength"),
+        (tool_mercier_savitsky, "openhull_mercier_savitsky"),
+        (tool_manoeuvring, "openhull_manoeuvring"),
     ):
         mcp.tool(name=name)(fn)
     mcp.resource("openhull://taskbook-template")(taskbook_template_text)

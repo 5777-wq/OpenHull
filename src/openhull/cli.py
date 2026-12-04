@@ -1634,6 +1634,37 @@ def _run_hull_model(args) -> int:
         doc["mesh_file"] = args.mesh
         doc["mesh_vertices"] = int(len(mesh.vertices))
         doc["mesh_triangles"] = int(len(mesh.triangles))
+    if args.diagnose_seams or args.stitch or args.stl:
+        from .hull_stitch import diagnose_mesh_seams, stitch_model_mesh
+
+        if args.stitch:
+            stitched_res = stitch_model_mesh(
+                mesh,
+                weld_tol=args.weld_tol,
+                gap_tol=args.gap_tol,
+                cap_planar=args.cap_planar,
+            )
+            mesh = stitched_res.mesh
+            doc["stitch"] = stitched_res.summary_dict()
+        elif args.diagnose_seams:
+            doc["seams"] = diagnose_mesh_seams(
+                mesh, weld_tol=args.weld_tol,
+            ).to_dict()
+        if args.stl:
+            from .cfd_export import write_watertight_stl
+
+            rep = write_watertight_stl(
+                mesh.vertices,
+                mesh.triangles,
+                _path(args.stl),
+                binary=not args.ascii,
+                solid_name=model.name,
+                scale_factor=args.scale,
+                source_kind="model_mesh",
+                stitch_summary=doc.get("stitch"),
+            )
+            doc["stl"] = rep.to_dict()
+            _perr(f"watertight STL -> {rep.path}")
     if args.register:
         # A轮: put the model under a handle in the registry beside the
         # ledger - the workbench then renders it WITHOUT this process
@@ -1763,6 +1794,35 @@ def _run_hull_lines(args) -> int:
         dxf_path = save_lines_plan_dxf(raw, str(_path(args.dxf)), curves=curves)
         doc["dxf"] = dxf_path
         _perr(f"lines-plan DXF -> {dxf_path}")
+    if args.cad_dxf or args.svg:
+        from .cad_layout import (
+            save_engineering_lines_dxf,
+            save_engineering_lines_svg,
+        )
+
+        title = args.title or f"{snap.label or args.hull_id} LINES PLAN"
+        if args.cad_dxf:
+            spec = save_engineering_lines_dxf(
+                table,
+                _path(args.cad_dxf),
+                sheet=args.sheet,
+                scale_denom=args.scale_denom,
+                title=title,
+                curves=curves,
+            )
+            doc["cad_dxf"] = spec.to_dict()
+            _perr(f"engineering DXF ({spec.sheet} {spec.scale_label}) -> {spec.path}")
+        if args.svg:
+            spec = save_engineering_lines_svg(
+                table,
+                _path(args.svg),
+                sheet=args.sheet,
+                scale_denom=args.scale_denom,
+                title=title,
+                curves=curves,
+            )
+            doc["svg"] = spec.to_dict()
+            _perr(f"engineering SVG ({spec.sheet} {spec.scale_label}) -> {spec.path}")
     _emit_json(doc)
     return 0
 
@@ -2445,6 +2505,23 @@ def main(argv: list[str] | None = None) -> int:
         "--dxf", default=None, metavar="DXF_PATH",
         help="also export the layered lines-plan DXF carrying the curves")
     hull_lines.add_argument(
+        "--cad-dxf", default=None, metavar="CAD_DXF_PATH",
+        help="export unified-scale ISO A3/A2/A1 engineering DXF lines plan")
+    hull_lines.add_argument(
+        "--svg", default=None, metavar="SVG_PATH",
+        help="export unified-scale ISO A3/A2/A1 vector SVG lines plan")
+    hull_lines.add_argument(
+        "--sheet", choices=("A3", "A2", "A1", "a3", "a2", "a1"),
+        default="A2",
+        help="ISO sheet size for --cad-dxf / --svg (default A2)")
+    hull_lines.add_argument(
+        "--scale-denom", type=int, default=None, metavar="N",
+        help="explicit drafting scale denominator 1:N for --cad-dxf/--svg "
+             "(auto-selected from standard naval scales by default)")
+    hull_lines.add_argument(
+        "--title", default=None,
+        help="drawing title for --cad-dxf / --svg title block")
+    hull_lines.add_argument(
         "--mode", choices=("engineering", "teaching"),
         default="engineering",
         help="teaching attaches plain-language notes and sources to the "
@@ -2539,6 +2616,115 @@ def main(argv: list[str] | None = None) -> int:
     hull_model.add_argument(
         "--nv", type=int, default=24,
         help="mesh cells along each patch's second parameter (default 24)")
+    hull_model.add_argument(
+        "--diagnose-seams", action="store_true",
+        help="report open boundary edges, loops, and cross-seam gaps")
+    hull_model.add_argument(
+        "--stitch", action="store_true",
+        help="stitch adjacent seams (weld -> T-junctions -> narrow gaps)")
+    hull_model.add_argument(
+        "--weld-tol", type=float, default=1e-5,
+        help="spatial vertex-welding tolerance in model units (default 1e-5)")
+    hull_model.add_argument(
+        "--gap-tol", type=float, default=0.0,
+        help="narrow slit gap-zipping tolerance in model units (default 0)")
+    hull_model.add_argument(
+        "--cap-planar", action="store_true",
+        help="triangulate remaining flat closed boundary loops when stitching")
+    hull_model.add_argument(
+        "--stl", default=None, metavar="STL_PATH",
+        help="export watertight CFD STL (refuses if open edges remain)")
+    hull_model.add_argument(
+        "--scale", type=float, default=1.0,
+        help="uniform coordinate scale applied to --stl (default 1.0)")
+    hull_model.add_argument(
+        "--ascii", action="store_true",
+        help="write ASCII STL instead of binary STL when --stl is passed")
+
+    hull_stl = sub.add_parser(
+        "hull-stl",
+        help="export watertight CFD STL or parametric CFD variant batch "
+             "(Stage 3 CFD bridge)",
+    )
+    hull_stl.add_argument("hull_id", help="handle from hull-register")
+    hull_stl.add_argument(
+        "--out", default=None, metavar="STL_PATH",
+        help="output path for a single watertight STL")
+    hull_stl.add_argument(
+        "--ascii", action="store_true",
+        help="write ASCII STL instead of binary STL")
+    hull_stl.add_argument(
+        "--scale", type=float, default=1.0,
+        help="uniform coordinate scale factor (e.g. 0.025 for 1:40 model)")
+    hull_stl.add_argument(
+        "--nu", type=int, default=120,
+        help="longitudinal skin resolution (default 120)")
+    hull_stl.add_argument(
+        "--nv", type=int, default=48,
+        help="vertical skin resolution (default 48)")
+    hull_stl.add_argument(
+        "--solid-name", default=None,
+        help="STL solid name (defaults to hull_id)")
+    hull_stl.add_argument(
+        "--batch-dir", default=None, metavar="DIR_PATH",
+        help="write parametric variants + manifest into this directory")
+    hull_stl.add_argument(
+        "--batch-cb", default=None, metavar="CB1,CB2,...",
+        help="comma-separated target Cb values for parametric batch")
+    hull_stl.add_argument(
+        "--batch-lcb", default=None, metavar="LCB1,LCB2,...",
+        help="comma-separated target LCB (%%Lpp) values for parametric batch")
+    hull_stl.add_argument(
+        "--with-iges", action="store_true",
+        help="also write an IGES-128 surface per batch variant")
+    hull_stl.add_argument("--workspace", default=".openhull_workspace.json")
+
+    ms_cmd = sub.add_parser(
+        "mercier-savitsky",
+        help="transition/pre-planing transom-stern craft resistance "
+             "(Mercier-Savitsky 1973, Fr_nabla in [1, 2], M in [4, 9])",
+    )
+    ms_cmd.add_argument("--lpp", type=float, required=True, help="Lwl/Lpp, m")
+    ms_cmd.add_argument("--beam", type=float, required=True, help="beam, m")
+    ms_cmd.add_argument("--draft", type=float, required=True, help="draft, m")
+    ms_cmd.add_argument(
+        "--displacement-m3", type=float, required=True,
+        help="moulded displacement volume, m^3")
+    ms_cmd.add_argument("--speed", type=float, required=True, help="speed, m/s")
+    ms_cmd.add_argument(
+        "--half-entry", type=float, required=True,
+        help="half angle of entrance i_E, deg")
+    ms_cmd.add_argument(
+        "--transom-area", type=float, required=True,
+        help="immersed transom area AT, m^2")
+    ms_cmd.add_argument(
+        "--midship-area", type=float, required=True,
+        help="maximum section area AX, m^2")
+    ms_cmd.add_argument("--cb", type=float, default=None, help="optional Cb")
+    ms_cmd.add_argument("--out", default=None, metavar="JSON_PATH")
+
+    mn_cmd = sub.add_parser(
+        "manoeuvring",
+        help="Nomoto first-order K/T indices from trials or 10 derivatives "
+             "(refuses predicting K/T from principal dimensions alone)",
+    )
+    mn_cmd.add_argument("--k", type=float, default=None, help="measured K, s^-1")
+    mn_cmd.add_argument("--t", type=float, default=None, help="measured T, s")
+    mn_cmd.add_argument("--lpp", type=float, required=True, help="Lpp, m")
+    mn_cmd.add_argument("--speed", type=float, default=None, help="speed V0, m/s")
+    mn_cmd.add_argument("--beam", type=float, default=None, help="optional beam, m")
+    mn_cmd.add_argument("--draft", type=float, default=None, help="optional draft, m")
+    mn_cmd.add_argument(
+        "--derivatives", default=None, metavar="YAML_OR_JSON",
+        help="file defining the ten linear hydrodynamic derivatives")
+    mn_cmd.add_argument(
+        "--ship-type", default=None,
+        help="Table 2-2 band id (full_load_cargo | full_load_tanker | "
+             "patrol_boat | whale_catcher)")
+    mn_cmd.add_argument(
+        "--rudder-deg", type=float, default=15.0,
+        help="step rudder angle for steady turning diameter (default 15 deg)")
+    mn_cmd.add_argument("--out", default=None, metavar="JSON_PATH")
 
     hull_ffd = sub.add_parser(
         "hull-ffd",
@@ -3408,6 +3594,162 @@ def _run_calcbook(args) -> int:
     return 0
 
 
+    return 0
+
+
+def _run_hull_stl(args) -> int:
+    """hull-stl: export single watertight CFD STL or parametric variant batch."""
+    from .cfd_export import export_cfd_batch, export_hull_stl
+
+    _ws, _snap, table = _hull_ctx(args)
+    if args.batch_dir:
+        cbs = (
+            _float_list(args.batch_cb, "--batch-cb")
+            if args.batch_cb else [None]
+        )
+        lcbs = (
+            _float_list(args.batch_lcb, "--batch-lcb")
+            if args.batch_lcb else [None]
+        )
+        variants = []
+        for cb_v in cbs:
+            for lcb_v in lcbs:
+                tag_parts = []
+                if cb_v is not None:
+                    tag_parts.append(f"cb{cb_v:.4f}")
+                if lcb_v is not None:
+                    tag_parts.append(f"lcb{lcb_v:.2f}")
+                variants.append({
+                    "tag": "_".join(tag_parts) or "baseline",
+                    "cb": cb_v,
+                    "lcb_pct": lcb_v,
+                })
+        manifest = export_cfd_batch(
+            table,
+            _path(args.batch_dir),
+            variants=variants,
+            scale_factor=args.scale,
+            nu=args.nu,
+            nv=args.nv,
+            binary=not args.ascii,
+            with_iges=args.with_iges,
+            base_name=args.solid_name or args.hull_id,
+        )
+        doc = {"ok": True, "hull_id": args.hull_id, **manifest}
+        _emit_json(doc)
+        _perr(f"CFD batch manifest -> {manifest['manifest_path']}")
+        return 0
+
+    if not args.out:
+        raise SpecValidationError(
+            "--out", None, "an .stl path (or --batch-dir for batch mode)",
+            "specify --out FILE.stl or --batch-dir DIR.",
+        )
+    rep = export_hull_stl(
+        table,
+        _path(args.out),
+        binary=not args.ascii,
+        solid_name=args.solid_name or args.hull_id,
+        scale_factor=args.scale,
+        nu=args.nu,
+        nv=args.nv,
+    )
+    doc = {"ok": True, "hull_id": args.hull_id, "stl": rep.to_dict()}
+    _emit_json(doc)
+    _perr(f"watertight STL -> {rep.path}")
+    return 0
+
+
+def _run_mercier_savitsky(args) -> int:
+    """mercier-savitsky: transition-craft resistance regression."""
+    from .mercier_savitsky import mercier_savitsky_resistance
+
+    res = mercier_savitsky_resistance(
+        lpp_m=args.lpp,
+        beam_m=args.beam,
+        draft_m=args.draft,
+        displacement_m3=args.displacement_m3,
+        speed_ms=args.speed,
+        half_entry_angle_deg=args.half_entry,
+        transom_area_m2=args.transom_area,
+        midship_section_area_m2=args.midship_area,
+        cb=args.cb,
+    )
+    doc = {"ok": True, **res.to_dict()}
+    if args.out:
+        target = _path(args.out)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+        doc["output_file"] = str(target)
+    _emit_json(doc)
+    return 0
+
+
+def _run_manoeuvring(args) -> int:
+    """manoeuvring: Nomoto K/T indices (refuses bare L/B/T calls cleanly)."""
+    import math as _math
+    from .manoeuvring import (
+        ManoeuvringDerivatives,
+        kt_from_dimensions,
+        kt_from_measured,
+        kt_plausibility,
+        rg_from_derivatives,
+        turning_diameter_m,
+    )
+
+    if args.derivatives:
+        raw = _load_yaml_mapping(
+            _path(args.derivatives),
+            "derivatives file",
+            missing_why="specify the path to an existing YAML/JSON derivatives file.",
+            mapping_why="the derivatives file must decode to a top-level YAML/JSON mapping.",
+        )
+        deriv = ManoeuvringDerivatives(**raw)
+        res = rg_from_derivatives(deriv)
+    elif args.k is not None and args.t is not None:
+        if args.speed is None:
+            raise SpecValidationError(
+                "--speed", None, "finite ship speed V0 > 0 in m/s",
+                "non-dimensional K'/T' and turning diameter require ship speed V0.",
+            )
+        res = kt_from_measured(
+            k_per_s_per_rad=args.k,
+            t_s=args.t,
+            lpp_m=args.lpp,
+            v0_ms=args.speed,
+        )
+    else:
+        kt_from_dimensions(lpp_m=args.lpp, beam_m=args.beam, draft_m=args.draft)
+        return 2  # unreachable: kt_from_dimensions always raises §6 refusal
+
+    raw_doc = {
+        k: (None if isinstance(v, float) and not _math.isfinite(v) else v)
+        for k, v in res.to_dict().items()
+    }
+    doc: dict = {"ok": True, **raw_doc}
+    if args.rudder_deg:
+        doc["turning_diameter_m"] = float(
+            turning_diameter_m(
+                k_per_s_per_rad=res.k_per_s_per_rad,
+                rudder_rad=_math.radians(abs(args.rudder_deg)),
+                steady_speed_ms=res.v0_ms,
+            )
+        )
+    doc["plausibility"] = kt_plausibility(
+        k_prime=res.k_prime,
+        t_prime=res.t_prime,
+        lpp_m=res.lpp_m,
+        ship_type=args.ship_type,
+    )
+    if args.out:
+        target = _path(args.out)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+        doc["output_file"] = str(target)
+    _emit_json(doc)
+    return 0
+
+
 _COMMAND_HANDLERS = {
     "run": _run_run,
     "optimize": _run_optimize,
@@ -3421,12 +3763,15 @@ _COMMAND_HANDLERS = {
     "hull-template": _run_hull_template,
     "hull-model": _run_hull_model,
     "hull-ffd": _run_hull_ffd,
+    "hull-stl": _run_hull_stl,
     "hull-unfold": _run_hull_unfold,
     "hull-kn": _run_hull_kn,
     "hull-compartments": _run_hull_compartments,
     "hull-loading": _run_hull_loading,
     "hull-damage": _run_hull_damage,
     "hull-strength": _run_hull_strength,
+    "mercier-savitsky": _run_mercier_savitsky,
+    "manoeuvring": _run_manoeuvring,
     "gui": _run_gui,
 }
 

@@ -150,6 +150,27 @@ _LAZY_GROUPS: dict[str, tuple[str, ...]] = {
         "cut_model_plane",
         "model_mesh_volume",
     ),
+    "hull_stitch": (
+        "SeamDiagnosticReport",
+        "StitchResult",
+        "cut_triangle_mesh",
+        "diagnose_mesh_seams",
+        "stitch_model_mesh",
+    ),
+    "cfd_export": (
+        "CFDExportReport",
+        "export_cfd_batch",
+        "export_hull_stl",
+        "table_closed_polyhedron",
+        "write_watertight_stl",
+    ),
+    "cad_layout": (
+        "SHEET_SIZES_MM",
+        "STANDARD_SCALES",
+        "LinesSheetSpec",
+        "save_engineering_lines_dxf",
+        "save_engineering_lines_svg",
+    ),
     "hull_templates": ("TEMPLATE_PARENTS", "TemplateBuild", "build_template"),
     "plate_unfold": ("UnfoldReport", "panel_curvature", "unfold_panel"),
     "ship_types": (
