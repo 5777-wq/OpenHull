@@ -82,7 +82,7 @@
           <button type="button" id="wireframeBtn" class="hud-toggle" aria-pressed="false" title="显示或隐藏船壳三角网格">网格</button>
         </div>
       </div>
-      <div id="hint3d">左键按所选「旋转/平移」拖动 · 滚轮放大缩小 · Shift/中键平移 · 双击复位</div>
+      <div id="hint3d">左键按所选「旋转/平移」拖动 · 单击船壳联动型线 · 滚轮放大缩小 · Shift/中键平移 · 双击复位</div>
       <div id="hudAttitude" class="hud-bottom-right" aria-live="polite"></div>
     </section>
 
@@ -103,6 +103,7 @@
           <button type="button" id="resetLinesBtn" class="lines-reset-btn" title="型线图滚轮缩放与拖动平移后的复位">型线复位</button>
         </div>
       </div>
+      <div id="linkedCurveBar" class="linked-curve-bar" hidden></div>
       <div class="lines-stage">
         <canvas id="linesCanvas" width="1200" height="360"></canvas>
         <canvas id="linesOverlayCanvas" width="1200" height="360"></canvas>
@@ -134,6 +135,26 @@
       <input type="range" id="heelSlider" min="-300" max="300" value="0">
       <div class="range-scale"><span>-30° 左倾</span><span>0° 正浮</span><span>+30° 右倾</span></div>
       <table id="trimTable" class="data-table"></table>
+    </section>
+
+    <section class="panel-section" id="stabilitySection">
+      <div class="section-head">
+        <h2>重心与稳性倾覆演练</h2>
+        <span id="gmBadge" class="val-pill">—</span>
+      </div>
+      <label class="slider-label" for="kgSlider">重心高 KG（<span id="kgLabel">—</span>）</label>
+      <input type="range" id="kgSlider" min="100" max="25000" value="10000">
+      <div class="range-scale"><span>低重心（极稳）</span><span>KM 临界线</span><span>高重心（倾覆）</span></div>
+      <div class="kg-presets" role="group" aria-label="快速重心预设">
+        <button type="button" class="kg-preset-btn" data-kg-preset="safe">安全重心</button>
+        <button type="button" class="kg-preset-btn" data-kg-preset="marginal">临界 GM≈0.1</button>
+        <button type="button" class="kg-preset-btn" data-kg-preset="capsize">过高·倾覆 (GM&lt;0)</button>
+      </div>
+      <div id="gmEquation" class="gm-equation"></div>
+      <div class="gz-stage" title="点击复原力臂曲线任意横倾角可立即让上方三维船体倾斜到该角度">
+        <canvas id="gzCanvas" width="340" height="145"></canvas>
+      </div>
+      <table id="stabilityTable" class="data-table"></table>
     </section>
 
     <section class="panel-section" id="unfoldCard">
@@ -173,6 +194,20 @@
       <h2 id="teachingTitle">教学注释</h2>
       <ul id="teachingNotes"></ul>
       <p id="teachingSources"></p>
+      <div id="curriculumWrap" class="academy-block">
+        <div class="academy-head">
+          <h3>零基础 5 关通关引导</h3>
+          <span id="curriculumProgress" class="val-pill">0 / 5</span>
+        </div>
+        <div id="curriculumSteps" class="mission-list"></div>
+      </div>
+      <div id="glossaryWrap" class="academy-block">
+        <div class="academy-head">
+          <h3>只读原理问答（离线词库）</h3>
+        </div>
+        <input type="text" id="glossaryFilter" class="unfold-input glossary-filter" placeholder="搜关键词：重心、GM、Cb、站线、干舷..." spellcheck="false">
+        <div id="glossaryList" class="glossary-list"></div>
+      </div>
     </section>
   </aside>
 </div>

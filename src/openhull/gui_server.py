@@ -51,9 +51,10 @@ from .intersections import (
 )
 from .model_registry import load_registry, registry_path_for
 from .plate_unfold import table_panel_grid, unfold_panel
-from .surface import fit_offsets_surface
 from .spec import SpecValidationError
-from .teaching import TEACHING_NOTES
+from .stability import gz_curve, intact_stability_criteria
+from .surface import fit_offsets_surface
+from .teaching import TEACHING_NOTES, get_teaching_pack
 from .workspace import Workspace
 
 __all__ = ["GuiServer"]
@@ -245,6 +246,7 @@ class GuiServer:
         self._mesh_cache: dict[tuple, tuple] = {}
         self._groups_cache: dict[tuple, dict[str, list[int]]] = {}
         self._lines_cache: dict[tuple, dict] = {}
+        self._stability_cache: dict[tuple, dict] = {}
         # multi-patch model bundles (A轮): key (model_id, file
         # fingerprint, nu, nv) -> mesh doc; assembling 45 patches costs
         # seconds, the cache keeps slider-free model browsing instant
@@ -329,6 +331,118 @@ class GuiServer:
         with self._cache_lock:
             self._lines_cache[key] = groups
         return groups
+
+    def hull_stability(
+        self,
+        hull_id: str,
+        table,
+        draft: float,
+        kg: float | None,
+        depth: float | None,
+        density: float,
+    ) -> dict:
+        """Compute intact GM0, GZ(phi), and IS Code 2.2 criteria (cached)."""
+        hydro = hydrostatics_at(table, draft, density)
+        top_wl = float(np.max(table.waterlines))
+        depth_assumed = depth is None
+        depth_m = (
+            round(max(top_wl * 1.55, float(hydro.km) + 4.0), 4)
+            if depth_assumed else float(depth)
+        )
+        kg_assumed = kg is None
+        kg_m = (
+            round(
+                min(max(0.55 * float(hydro.km), 0.25 * float(hydro.draft)),
+                    max(0.5, depth_m - 0.5)),
+                3,
+            )
+            if kg_assumed else float(kg)
+        )
+        sig = self._table_sig(table)
+        key = (
+            hull_id, sig, round(float(hydro.draft), 4),
+            round(kg_m, 4), round(depth_m, 4), round(float(density), 6),
+        )
+        with self._cache_lock:
+            cached = self._stability_cache.get(key)
+        if cached is not None:
+            return dict(cached)
+
+        displacement_t = float(hydro.displacement_volume) * float(density)
+        crit = intact_stability_criteria(
+            table, displacement_t, kg_m, depth_m, density,
+        )
+        curve = gz_curve(
+            table, displacement_t, kg_m, depth_m, density,
+            angles_deg=(5.0, 10.0, 15.0, 20.0, 25.0, 30.0,
+                        40.0, 50.0, 60.0, 70.0, 80.0),
+        )
+        points = [{
+            "angle_deg": 0.0,
+            "gz_m": 0.0,
+            "shape_arm_m": 0.0,
+            "yb_m": 0.0,
+            "zb_m": float(hydro.kb),
+        }] + [
+            {
+                "angle_deg": float(p.angle_deg),
+                "gz_m": float(p.gz_m),
+                "shape_arm_m": float(p.shape_arm_m),
+                "yb_m": float(p.yb_m),
+                "zb_m": float(p.zb_m),
+            }
+            for p in curve.points
+        ]
+        doc = {
+            "ok": True,
+            "hull_id": hull_id,
+            "draft_m": float(hydro.draft),
+            "displacement_t": float(displacement_t),
+            "density": float(density),
+            "depth_m": float(depth_m),
+            "depth_assumed": depth_assumed,
+            "depth_declaration": (
+                "workbench stability sandbox closes sections wall-sided to "
+                "max(1.55*T_top, KM+4m) when ?depth is omitted so high-KG "
+                "negative-GM capsize remains observable"
+                if depth_assumed else "caller-declared depth_m"
+            ),
+            "kg_m": float(kg_m),
+            "kg_assumed": kg_assumed,
+            "kb_m": float(hydro.kb),
+            "bmt_m": float(hydro.bmt),
+            "km_m": float(hydro.km),
+            "gm0_m": float(crit.gm0_m),
+            "capsizing_warning": bool(crit.gm0_m < 0.0),
+            "marginal_warning": bool(0.0 <= crit.gm0_m < 0.15),
+            "gz_max_m": float(curve.gz_max_m),
+            "angle_max_deg": float(curve.angle_max_deg),
+            "angle_vanishing_deg": (
+                float(curve.angle_vanishing_deg)
+                if curve.angle_vanishing_deg is not None else None
+            ),
+            "all_passed": bool(crit.all_passed),
+            "criteria": [
+                {
+                    "criterion_id": c.criterion_id,
+                    "description": c.description,
+                    "required": float(c.required),
+                    "unit": c.unit,
+                    "actual": float(c.actual),
+                    "passed": bool(c.passed),
+                }
+                for c in crit.criteria
+            ],
+            "points": points,
+            "rule": crit.rule,
+            "whitelist_ref": (
+                "AGENTS.md §5 — Ship Theory Vol.1 Eq.(4-19), Eq.(5-1) & "
+                "IMO 2008 IS Code 2.2"
+            ),
+        }
+        with self._cache_lock:
+            self._stability_cache[key] = doc
+        return dict(doc)
 
     @staticmethod
     def _table_sig(table) -> str:
@@ -482,6 +596,8 @@ class _GuiHandler(BaseHTTPRequestHandler):
                 self._api_hulls()
             elif path == "/api/models":
                 self._api_models()
+            elif path == "/api/teaching/guide":
+                self._send_json({"ok": True, **get_teaching_pack()})
             elif path.startswith("/api/model/"):
                 self._send_json(self.server_ref.model_bundle(
                     path.removeprefix("/api/model/")))
@@ -492,7 +608,7 @@ class _GuiHandler(BaseHTTPRequestHandler):
             else:
                 raise _ApiError(
                     "route", path, "/, /static/<asset>, /api/hulls, "
-                    "/api/models, /api/model/<id>, "
+                    "/api/models, /api/teaching/guide, /api/model/<id>, "
                     "/api/hull/<id>[...] or /events",
                     "unknown route.")
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
@@ -708,11 +824,38 @@ class _GuiHandler(BaseHTTPRequestHandler):
                                 "capacity chain lives in the loading "
                                 "and damage tools"),
             })
+        elif action == "stability":
+            query = self._query()
+            table = ws.table(hull_id)
+            def _opt_float(key: str, default: float | None) -> float | None:
+                raw = query.get(key)
+                if raw is None or raw == "":
+                    return default
+                try:
+                    return float(raw)
+                except ValueError as err:
+                    raise _ApiError(
+                        key, raw, f"finite float for {key}",
+                        f"{key} must be numeric.",
+                    ) from err
+
+            draft_val = _opt_float("draft", float(snapshot.draft_m))
+            kg_val = _opt_float("kg", None)
+            depth_val = _opt_float("depth", None)
+            dens_val = _opt_float("density", 1.025)
+            doc = self.server_ref.hull_stability(
+                hull_id, table,
+                float(draft_val), kg_val, depth_val, float(dens_val),
+            )
+            doc["snapshot"] = snapshot.to_dict()
+            if query.get("mode") == "teaching":
+                doc["teaching"] = TEACHING_NOTES["stability"]
+            self._send_json(doc)
         else:
             raise _ApiError(
                 "route", rest,
                 "a hull handle optionally followed by /lines, "
-                "/hydrostatics, /unfold or /compartments",
+                "/hydrostatics, /attitude, /stability, /unfold or /compartments",
                 "unknown hull route.")
 
     # ------------------------------------------------------------- SSE

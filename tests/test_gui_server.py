@@ -308,7 +308,6 @@ def test_g10b_compartments_path_query_is_read_whole_not_first_char(rig):
     come from that file (or an honest refusal), never a one-letter open.
     """
     import urllib.parse
-    from pathlib import Path
 
     tmp = rig.ws_path.parent / "gui_comp_probe.yaml"
     tmp.write_text(
@@ -496,3 +495,85 @@ def test_g14_the_water_plane_is_not_just_another_grey_panel():
         assert b > r, f"stop rgb({r},{g},{b}) has no cool cast"
         assert b - r <= 20, (
             f"stop rgb({r},{g},{b}) is too blue for a monochrome UI")
+
+
+# ------------------------- Stage 4.2: Teaching Academy & Stability Sandbox
+
+
+def test_g15_teaching_guide_endpoint_serves_offline_curriculum_and_qa(rig):
+    """The offline teaching academy serves 5 beginner missions, curve
+    explainers, and read-only Q&A without network calls or an agent loop."""
+    doc = json.loads(_get(rig.url + "api/teaching/guide"))
+    assert doc["ok"] is True
+    assert len(doc["curriculum"]) == 5
+    step_ids = [s["step_id"] for s in doc["curriculum"]]
+    assert step_ids == [
+        "dimensions",
+        "lines_3d_2d",
+        "hydrostatics",
+        "stability_capsize",
+        "calcbook",
+    ]
+    assert set(doc["curve_explainers"]) == {
+        "stations", "waterlines", "buttocks", "diagonals",
+    }
+    assert len(doc["glossary_qa"]) >= 8
+    assert "stability" in doc["notes"]
+
+
+def test_g16_stability_sandbox_safe_capsize_and_section6_refusal(rig):
+    """The stability endpoint runs whitelisted Python hydrostatics +
+    gz_curve + IS Code 2.2 criteria; high KG crosses GM < 0 capsize
+    warning while KG >= depth_m surfaces §6 refusal verbatim."""
+    # Safe baseline
+    safe_doc = json.loads(_get(
+        f"{rig.url}/api/hull/s60/stability?draft=12&mode=teaching"))
+    assert safe_doc["ok"] is True
+    assert safe_doc["gm0_m"] == pytest.approx(
+        safe_doc["km_m"] - safe_doc["kg_m"], abs=1e-9)
+    assert safe_doc["capsizing_warning"] is False
+    assert safe_doc["all_passed"] is True
+    assert safe_doc["teaching"]["sources"]
+    assert safe_doc["points"][0]["angle_deg"] == 0.0
+
+    # High KG above KM -> negative initial stability warning (still < depth_m)
+    km = safe_doc["km_m"]
+    cap_doc = json.loads(_get(
+        f"{rig.url}/api/hull/s60/stability?draft=12&kg={km + 0.6:.3f}"))
+    assert cap_doc["ok"] is True
+    assert cap_doc["gm0_m"] < 0.0
+    assert cap_doc["capsizing_warning"] is True
+    assert cap_doc["all_passed"] is False
+
+    # Explicit out-of-domain KG >= depth_m triggers §6 verbatim refusal
+    bad_doc = json.loads(_get(
+        f"{rig.url}/api/hull/s60/stability?draft=12&depth=24&kg=25",
+        expect_error=True))
+    assert bad_doc["ok"] is False
+    assert bad_doc["error"]["field"] == "kg"
+    assert "24" in bad_doc["error"]["why"] or "deck" in bad_doc["error"]["why"]
+
+
+def test_g17_frontend_carries_3d_2d_linking_and_academy_controls():
+    """Verify index.html and app.js keep 3D<->2D picking, highlight3dGroup
+    heeling, GZ canvas, and teaching academy wired offline cleanly."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent / "src" / "openhull" / "gui_static"
+    html_src = (root / "index.html").read_text(encoding="utf-8")
+    js_src = (root / "app.js").read_text(encoding="utf-8")
+
+    for elem_id in (
+        "linkedCurveBar", "stabilitySection", "kgSlider", "gzCanvas",
+        "gmBadge", "curriculumSteps", "glossaryFilter", "glossaryList",
+    ):
+        assert f'id="{elem_id}"' in html_src, elem_id
+
+    for fn in (
+        "pickHull3dCurve", "pickLines2dCurve", "showSelectedCurve3d",
+        "refreshStability", "drawGzCurve", "loadTeachingPack",
+    ):
+        assert f"function {fn}(" in js_src, fn
+
+    heel_fn = js_src.split("function applyHeel(", 1)[1].split("\n}", 1)[0]
+    assert "state.highlight3dGroup" in heel_fn

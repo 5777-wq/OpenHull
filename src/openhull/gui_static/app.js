@@ -31,6 +31,8 @@ const state = {
   deckCapMesh: null,
   hullWire: null,
   lines3dGroup: null,
+  highlight3dGroup: null,
+  selectedCurve: null,
   compGroup: null,
   stageGrid: null,
   dockShadowPlane: null,
@@ -42,9 +44,16 @@ const state = {
   trimCtrl: null,
   heelCtrl: null,
   linesCtrl: null,
+  stabilityCtrl: null,
+  stabilityDoc: null,
+  kgM: null,
   draftTimer: null,
   trimTimer: null,
   heelTimer: null,
+  kgTimer: null,
+  teachingPack: null,
+  curriculumDone: new Set(),
+  activeMission: "dimensions",
   modelId: "",        // A轮: multi-patch IGES direct view
   modelGroup: null,
   unfoldCtrl: null,
@@ -70,6 +79,8 @@ const linesCam = {
   pointerId: null,
   lx: 0,
   ly: 0,
+  downX: 0,
+  downY: 0,
   hoverX: null,
   hoverY: null,
   boxes: [],
@@ -178,7 +189,7 @@ let renderer3d, scene3d, camera3d, keyLight3d, fillLight3d, rimLight3d;
 const orbitTarget = { yaw: -0.78, pitch: 0.28, dist: 100, cx: 0, cy: 0, cz: 0 };
 const orbitCur = { yaw: -0.78, pitch: 0.28, dist: 100, cx: 0, cy: 0, cz: 0 };
 const orbitHome = { cx: 0, cy: 0, cz: 0, dist: 100 };
-const dragState = { active: false, mode: null, pointerId: null, lx: 0, ly: 0 };
+const dragState = { active: false, mode: null, pointerId: null, lx: 0, ly: 0, downX: 0, downY: 0 };
 
 const CAM_PRESETS = {
   iso: { yaw: -0.78, pitch: 0.28 },
@@ -403,6 +414,8 @@ function init3d() {
     dragState.pointerId = e.pointerId;
     dragState.lx = e.clientX;
     dragState.ly = e.clientY;
+    dragState.downX = e.clientX;
+    dragState.downY = e.clientY;
     try {
       canvas.setPointerCapture(e.pointerId);
     } catch (_) {
@@ -416,10 +429,18 @@ function init3d() {
     if (dragState.pointerId !== null && e && e.pointerId !== undefined && e.pointerId !== dragState.pointerId) {
       return;
     }
+    const wasLeftClick =
+      e &&
+      e.type === "pointerup" &&
+      e.button === 0 &&
+      Math.hypot(e.clientX - dragState.downX, e.clientY - dragState.downY) < 5;
     dragState.active = false;
     dragState.mode = null;
     dragState.pointerId = null;
     canvas.style.cursor = state.pointerTool === "pan" ? "move" : "grab";
+    if (wasLeftClick && state.hullId && !state.modelId) {
+      pickHull3dCurve(e);
+    }
   };
 
   window.addEventListener("pointerup", endDrag);
@@ -551,12 +572,16 @@ function showHull(meshDoc, snapshot) {
   disposeObject(state.compGroup);
   state.compGroup = null;
   disposeObject(state.lines3dGroup);
+  disposeObject(state.highlight3dGroup);
   state.hullGroup = null;
   state.outerMeshes = [];
   state.innerMeshes = [];
   state.deckCapMesh = null;
   state.dockShadowPlane = null;
   state.lines3dGroup = null;
+  state.highlight3dGroup = null;
+  state.selectedCurve = null;
+  updateLinkedCurveBar();
   state.waterBounds = null;
   state.waterBoundsKey = "";
 
@@ -1065,7 +1090,7 @@ function applyHeel(heelDeg) {
   // upright position (found in the review).
   const aThree = -a;
   for (const obj of [state.hullGroup, state.hullWire, state.compGroup,
-                     state.lines3dGroup]) {
+                     state.lines3dGroup, state.highlight3dGroup]) {
     if (!obj) continue;
     obj.rotation.x = aThree;
   }
@@ -1079,6 +1104,7 @@ function disposeHullStage() {
   disposeObject(state.stageGrid);
   disposeObject(state.dockShadowPlane);
   disposeObject(state.lines3dGroup);
+  disposeObject(state.highlight3dGroup);
   disposeObject(state.waterMesh);
   disposeObject(state.waterFrame);
   state.hullGroup = null;
@@ -1087,6 +1113,9 @@ function disposeHullStage() {
   state.deckCapMesh = null;
   state.hullWire = null;
   state.lines3dGroup = null;
+  state.highlight3dGroup = null;
+  state.selectedCurve = null;
+  updateLinkedCurveBar();
   state.stageGrid = null;
   state.dockShadowPlane = null;
   state.waterBounds = null;
@@ -1099,7 +1128,7 @@ function setHullPanelsVisible(visible) {
   // the draft/trim sliders, the unfold card and the 3D snapshot export
   // are all bound to the LEDGER hull; during multi-patch model view
   // they would silently act on the previous ship (review round)
-  for (const id of ["hydroSection", "trimSection", "unfoldCard"]) {
+  for (const id of ["hydroSection", "trimSection", "stabilitySection", "unfoldCard"]) {
     const el = document.getElementById(id);
     if (el) el.hidden = !visible;
   }
@@ -1636,6 +1665,261 @@ function drawLines(groups, snapshot) {
   drawLinesOverlay();
 }
 
+function escHtml(text) {
+  return String(text ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function pointToSegDist(px, py, ax, ay, bx, by) {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const l2 = dx * dx + dy * dy;
+  if (l2 <= 1e-12) return Math.hypot(px - ax, py - ay);
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / l2));
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
+function polylineMinDist(px, py, pts, sx, sy, fx, fy, closed) {
+  if (!pts || pts.length < 2) return Infinity;
+  let best = Infinity;
+  const n = closed ? pts.length : pts.length - 1;
+  for (let i = 0; i < n; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    const d = pointToSegDist(
+      px, py,
+      sx(fx(a)), sy(fy(a)),
+      sx(fx(b)), sy(fy(b))
+    );
+    if (d < best) best = d;
+  }
+  return best;
+}
+
+function curveAxisUnit(kind) {
+  if (kind === "stations") return { name: "横剖站线", coord: "x", unit: "m" };
+  if (kind === "waterlines") return { name: "水线", coord: "z", unit: "m" };
+  if (kind === "buttocks") return { name: "纵剖线", coord: "y", unit: "m" };
+  return { name: "斜剖线", coord: "z₀", unit: "m (45°)" };
+}
+
+function showSelectedCurve3d() {
+  disposeObject(state.highlight3dGroup);
+  state.highlight3dGroup = null;
+  const sel = state.selectedCurve;
+  if (!sel || !sel.curve || !sel.curve.points || sel.curve.points.length < 2) return;
+
+  const group = new THREE.Group();
+  const col = new THREE.Color(LINE_COLORS[sel.kind] || "#ffffff");
+  const pts = [];
+  for (const p of sel.curve.points) {
+    pts.push(new THREE.Vector3(p[0], p[1], p[2]));
+  }
+  const geom = new THREE.BufferGeometry().setFromPoints(pts);
+  const haloMat = new THREE.LineBasicMaterial({
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0.96,
+    depthTest: false,
+  });
+  const coreMat = new THREE.LineBasicMaterial({
+    color: col,
+    transparent: true,
+    opacity: 1.0,
+    depthTest: false,
+  });
+  const haloLine = sel.curve.closed ? new THREE.LineLoop(geom, haloMat) : new THREE.Line(geom, haloMat);
+  const coreLine = sel.curve.closed ? new THREE.LineLoop(geom.clone(), coreMat) : new THREE.Line(geom.clone(), coreMat);
+  haloLine.renderOrder = 10;
+  coreLine.renderOrder = 11;
+  group.add(haloLine);
+  group.add(coreLine);
+  state.highlight3dGroup = group;
+  scene3d.add(group);
+  applyHeel(state.heel);
+}
+
+function updateLinkedCurveBar() {
+  const bar = $("linkedCurveBar");
+  if (!bar) return;
+  const sel = state.selectedCurve;
+  if (!sel) {
+    bar.hidden = true;
+    bar.innerHTML = "";
+    return;
+  }
+  const info = curveAxisUnit(sel.kind);
+  const exp = state.teachingPack?.curve_explainers?.[sel.kind];
+  const valStr = Number(sel.value).toFixed(2);
+  bar.hidden = false;
+  bar.innerHTML = `
+    <div class="linked-curve-meta">
+      <b>3D ↔ 2D 联动高亮：${escHtml(info.name)} · ${escHtml(info.coord)} = ${valStr} ${escHtml(info.unit)}</b>
+      <span>${escHtml(exp ? `${exp.meaning} ${exp.watch}` : "三维船壳空间切片与下方三向型线图已同步点亮。")}</span>
+    </div>
+    <button type="button" id="clearLinkedBtn" class="linked-clear-btn">取消高亮</button>
+  `;
+  const btn = $("clearLinkedBtn");
+  if (btn) btn.addEventListener("click", () => selectLinkedCurve(null, null));
+}
+
+function selectLinkedCurve(kind, curve, forceSelect = false) {
+  if (!kind || !curve) {
+    state.selectedCurve = null;
+    showSelectedCurve3d();
+    updateLinkedCurveBar();
+    drawLinesOverlay();
+    return;
+  }
+  const same =
+    !forceSelect &&
+    state.selectedCurve &&
+    state.selectedCurve.kind === kind &&
+    Math.abs(state.selectedCurve.value - curve.value) < 1e-4;
+  if (same) {
+    selectLinkedCurve(null, null);
+    return;
+  }
+  state.selectedCurve = { kind, value: Number(curve.value), curve };
+  markMissionDone("lines_3d_2d");
+  showSelectedCurve3d();
+  updateLinkedCurveBar();
+  drawLinesOverlay();
+}
+
+function pickHull3dCurve(e) {
+  const canvas = $("glCanvas");
+  if (!canvas || !camera3d || !state.outerMeshes.length || !state.linesGroups) return;
+  const rect = canvas.getBoundingClientRect();
+  if (rect.width <= 1 || rect.height <= 1) return;
+  const ndc = new THREE.Vector2(
+    ((e.clientX - rect.left) / rect.width) * 2 - 1,
+    -((e.clientY - rect.top) / rect.height) * 2 + 1
+  );
+  const raycaster = new THREE.Raycaster();
+  raycaster.setFromCamera(ndc, camera3d);
+  const hits = raycaster.intersectObjects(state.outerMeshes, false);
+  if (!hits.length) return;
+  const localPt = state.hullGroup
+    ? state.hullGroup.worldToLocal(hits[0].point.clone())
+    : hits[0].point.clone();
+
+  let best = null;
+  let bestDist2 = Infinity;
+  for (const kind of ["stations", "waterlines", "buttocks", "diagonals"]) {
+    for (const curve of state.linesGroups[kind] || []) {
+      const pts = curve.points || [];
+      for (const p of pts) {
+        const dx = p[0] - localPt.x;
+        const dy = p[1] - localPt.y;
+        const dz = p[2] - localPt.z;
+        const d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < bestDist2) {
+          bestDist2 = d2;
+          best = { kind, curve };
+        }
+      }
+    }
+  }
+  if (best) selectLinkedCurve(best.kind, best.curve, true);
+}
+
+function pickLines2dCurve(px, py) {
+  const groups = state.linesGroups;
+  const snap = state.snapshot;
+  if (!groups || !snap || !linesCam.boxes.length) return;
+  const hit = linesCam.boxes.find(
+    (b) => px >= b.bx && px <= b.bx + b.bw && py >= b.by + 22 && py <= b.by + b.bh
+  );
+  if (!hit) return;
+
+  const { view, sx, sy } = hit;
+  const L = snap.lpp_m;
+  const halfB = snap.beam_m / 2;
+  const T = snap.draft_m;
+  let best = null;
+  let bestScore = Infinity;
+  const consider = (kind, curve, dist, penalty = 0) => {
+    const score = dist + penalty;
+    if (dist <= 11 && score < bestScore) {
+      bestScore = score;
+      best = { kind, curve };
+    }
+  };
+
+  if (view.id === "body") {
+    const epsMid = L * 0.002;
+    (groups.stations || []).forEach((curve) => {
+      if (!curve.points || curve.points.length < 2) return;
+      const meanY = curveMeanY(curve);
+      const midDiff = curve.value - L / 2;
+      if (midDiff < -epsMid && meanY > 0.05) return;
+      if (midDiff > epsMid && meanY < -0.05) return;
+      const clampY = midDiff < -epsMid
+        ? (p) => Math.min(0, p[1])
+        : midDiff > epsMid
+          ? (p) => Math.max(0, p[1])
+          : (p) => p[1];
+      consider("stations", curve, polylineMinDist(px, py, curve.points, sx, sy, clampY, (p) => p[2], curve.closed));
+    });
+    (groups.waterlines || []).forEach((curve) => {
+      const d = pointToSegDist(px, py, sx(-halfB), sy(curve.value), sx(halfB), sy(curve.value));
+      consider("waterlines", curve, d, 2.0);
+    });
+    (groups.buttocks || []).forEach((curve) => {
+      for (const sgn of [-1, 1]) {
+        const d = pointToSegDist(px, py, sx(sgn * curve.value), sy(0), sx(sgn * curve.value), sy(T));
+        consider("buttocks", curve, d, 2.2);
+      }
+    });
+    (groups.diagonals || []).forEach((curve) => {
+      for (const sgn of [-1, 1]) {
+        const d = pointToSegDist(px, py, sx(0), sy(curve.value), sx(sgn * halfB), sy(curve.value - halfB));
+        consider("diagonals", curve, d, 1.5);
+      }
+    });
+  } else if (view.id === "sheer") {
+    (groups.buttocks || []).forEach((curve) => {
+      if (curveMeanY(curve) < -0.05) return;
+      consider("buttocks", curve, polylineMinDist(px, py, curve.points, sx, sy, (p) => p[0], (p) => p[2], curve.closed));
+    });
+    (groups.waterlines || []).forEach((curve) => {
+      halfBreadthRuns(curve.points, curve.closed).forEach((run) => {
+        consider("waterlines", curve, polylineMinDist(px, py, run, sx, sy, (p) => p[0], (p) => p[2], false));
+      });
+    });
+    (groups.stations || []).forEach((curve) => {
+      const d = pointToSegDist(px, py, sx(curve.value), sy(0), sx(curve.value), sy(T));
+      consider("stations", curve, d, 2.2);
+    });
+  } else if (view.id === "half") {
+    (groups.waterlines || []).forEach((curve) => {
+      halfBreadthRuns(curve.points, curve.closed).forEach((run) => {
+        consider("waterlines", curve, polylineMinDist(px, py, run, sx, sy, (p) => p[0], (p) => p[1], false));
+      });
+    });
+    (groups.diagonals || []).forEach((curve) => {
+      halfBreadthRuns(curve.points, curve.closed).forEach((run) => {
+        consider("diagonals", curve, polylineMinDist(px, py, run, sx, sy, (p) => p[0], (p) => p[1], false), 0.5);
+      });
+    });
+    (groups.buttocks || []).forEach((curve) => {
+      const d = pointToSegDist(px, py, sx(0), sy(curve.value), sx(L), sy(curve.value));
+      consider("buttocks", curve, d, 2.0);
+    });
+    (groups.stations || []).forEach((curve) => {
+      const d = pointToSegDist(px, py, sx(curve.value), sy(0), sx(curve.value), sy(halfB));
+      consider("stations", curve, d, 2.2);
+    });
+  }
+
+  if (best) selectLinkedCurve(best.kind, best.curve);
+  else selectLinkedCurve(null, null);
+}
+
 function drawLinesOverlay() {
   const overlay = $("linesOverlayCanvas");
   const lay = linesCam.layout;
@@ -1652,6 +1936,7 @@ function drawLinesOverlay() {
 
   const activeDraft = state.draft ?? lay.T;
   const tSlope = Math.tan(((state.trim || 0) * Math.PI) / 180);
+  const sel = state.selectedCurve;
 
   for (const box of linesCam.boxes) {
     const { view, sx, sy, bx, by, bw, bh } = box;
@@ -1681,6 +1966,86 @@ function drawLinesOverlay() {
       ctx.lineTo(sx(lay.L), sy(zFwd));
       ctx.stroke();
       ctx.setLineDash([]);
+    }
+
+    if (sel && sel.curve) {
+      const strokeSel = (fn) => {
+        ctx.save();
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.90)";
+        ctx.lineWidth = 4.2;
+        fn();
+        ctx.strokeStyle = LINE_COLORS[sel.kind] || "#ffffff";
+        ctx.lineWidth = 2.1;
+        fn();
+        ctx.restore();
+      };
+      if (sel.kind === "stations") {
+        if (view.id === "body") {
+          const midDiff = sel.value - lay.L / 2;
+          const clampY = midDiff < -(lay.L * 0.002)
+            ? (p) => Math.min(0, p[1])
+            : midDiff > lay.L * 0.002
+              ? (p) => Math.max(0, p[1])
+              : (p) => p[1];
+          strokeSel(() => strokePolyline(ctx, sel.curve.points, sx, sy, clampY, (p) => p[2]));
+        } else {
+          strokeSel(() => {
+            ctx.beginPath();
+            ctx.moveTo(sx(sel.value), sy(0));
+            ctx.lineTo(sx(sel.value), sy(view.id === "sheer" ? lay.T : lay.halfB));
+            ctx.stroke();
+          });
+        }
+      } else if (sel.kind === "waterlines") {
+        if (view.id === "body") {
+          strokeSel(() => {
+            ctx.beginPath();
+            ctx.moveTo(sx(-lay.halfB), sy(sel.value));
+            ctx.lineTo(sx(lay.halfB), sy(sel.value));
+            ctx.stroke();
+          });
+        } else {
+          const half = halfBreadthRuns(sel.curve.points, sel.curve.closed);
+          const fy = view.id === "sheer" ? (p) => p[2] : (p) => p[1];
+          strokeSel(() => half.forEach((run) => strokePolyline(ctx, run, sx, sy, (p) => p[0], fy)));
+        }
+      } else if (sel.kind === "buttocks") {
+        if (view.id === "sheer") {
+          strokeSel(() => strokePolyline(ctx, sel.curve.points, sx, sy, (p) => p[0], (p) => p[2]));
+        } else if (view.id === "body") {
+          strokeSel(() => {
+            for (const sgn of [-1, 1]) {
+              ctx.beginPath();
+              ctx.moveTo(sx(sgn * sel.value), sy(0));
+              ctx.lineTo(sx(sgn * sel.value), sy(lay.T));
+              ctx.stroke();
+            }
+          });
+        } else {
+          strokeSel(() => {
+            ctx.beginPath();
+            ctx.moveTo(sx(0), sy(sel.value));
+            ctx.lineTo(sx(lay.L), sy(sel.value));
+            ctx.stroke();
+          });
+        }
+      } else if (sel.kind === "diagonals") {
+        if (view.id === "half") {
+          const half = halfBreadthRuns(sel.curve.points, sel.curve.closed);
+          strokeSel(() => half.forEach((run) => strokePolyline(ctx, run, sx, sy, (p) => p[0], (p) => p[1])));
+        } else if (view.id === "body") {
+          strokeSel(() => {
+            for (const sgn of [-1, 1]) {
+              ctx.beginPath();
+              ctx.moveTo(sx(0), sy(sel.value));
+              ctx.lineTo(sx(sgn * lay.halfB), sy(sel.value - lay.halfB));
+              ctx.stroke();
+            }
+          });
+        }
+      }
     }
 
     if (
@@ -1769,6 +2134,8 @@ function initLinesInteraction() {
     linesCam.pointerId = e.pointerId;
     linesCam.lx = e.clientX;
     linesCam.ly = e.clientY;
+    linesCam.downX = e.clientX;
+    linesCam.downY = e.clientY;
     try {
       canvas.setPointerCapture(e.pointerId);
     } catch (_) {
@@ -1782,10 +2149,19 @@ function initLinesInteraction() {
     if (linesCam.pointerId !== null && e && e.pointerId !== undefined && e.pointerId !== linesCam.pointerId) {
       return;
     }
+    const wasClick =
+      e &&
+      e.type === "pointerup" &&
+      e.button === 0 &&
+      Math.hypot(e.clientX - linesCam.downX, e.clientY - linesCam.downY) < 5;
     linesCam.drag = false;
     linesCam.activeViewId = null;
     linesCam.pointerId = null;
     canvas.classList.remove("is-panning");
+    if (wasClick) {
+      const rect = canvas.getBoundingClientRect();
+      pickLines2dCurve(e.clientX - rect.left, e.clientY - rect.top);
+    }
   };
 
   window.addEventListener("pointerup", stopLinesDrag);
@@ -1881,17 +2257,350 @@ function renderHydro(doc) {
     .join("");
 }
 
+function markMissionDone(stepId) {
+  if (!stepId) return;
+  if (!state.curriculumDone.has(stepId)) {
+    state.curriculumDone.add(stepId);
+    renderCurriculum();
+  }
+}
+
+async function loadTeachingPack() {
+  if (state.teachingPack) return state.teachingPack;
+  try {
+    const doc = await api("/api/teaching/guide");
+    state.teachingPack = doc;
+    updateLinkedCurveBar();
+    renderCurriculum();
+    renderGlossary();
+  } catch (_) {
+    // non-fatal during shutdown
+  }
+  return state.teachingPack;
+}
+
+function renderCurriculum() {
+  const wrap = $("curriculumSteps");
+  const prog = $("curriculumProgress");
+  const steps = state.teachingPack?.curriculum || [];
+  if (!wrap) return;
+  if (prog) prog.textContent = `${state.curriculumDone.size} / ${steps.length || 5}`;
+  if (!steps.length) {
+    wrap.innerHTML = "";
+    return;
+  }
+  wrap.innerHTML = steps
+    .map((s) => {
+      const done = state.curriculumDone.has(s.step_id);
+      const active = state.activeMission === s.step_id;
+      return `
+        <div class="mission-item ${done ? "is-done" : ""} ${active ? "is-active" : ""}" data-mission="${escHtml(s.step_id)}">
+          <div class="mission-title">
+            <span>${escHtml(s.title)}</span>
+            <span class="mission-status">${done ? "已完成" : "待体验"}</span>
+          </div>
+          ${active ? `
+            <div class="mission-body">
+              <div><b>目标：</b>${escHtml(s.goal_zh)}</div>
+              <div><b>操作：</b>${escHtml(s.action_zh)}</div>
+              <div><b>观察：</b>${escHtml(s.watch_zh)}</div>
+              <button type="button" class="mission-act-btn" data-mission-act="${escHtml(s.step_id)}" data-cam="${escHtml(s.recommended_cam || "iso")}">按此关视角定位 / 演练</button>
+            </div>
+          ` : ""}
+        </div>`;
+    })
+    .join("");
+  wrap.querySelectorAll(".mission-item").forEach((el) => {
+    el.addEventListener("click", (ev) => {
+      if (ev.target.closest("[data-mission-act]")) return;
+      state.activeMission = el.dataset.mission;
+      if (state.activeMission === "calcbook") markMissionDone("calcbook");
+      renderCurriculum();
+    });
+  });
+  wrap.querySelectorAll("[data-mission-act]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.missionAct;
+      const cam = btn.dataset.cam || "iso";
+      if (typeof applyCamPreset === "function") applyCamPreset(cam);
+      if (id === "dimensions") markMissionDone("dimensions");
+      if (id === "lines_3d_2d") {
+        if (!state.showSurfaceLines) $("surfaceLinesBtn")?.click();
+      } else if (id === "stability_capsize") {
+        $("stabilitySection")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      } else if (id === "calcbook") {
+        markMissionDone("calcbook");
+      }
+      renderCurriculum();
+    });
+  });
+}
+
+function renderGlossary() {
+  const list = $("glossaryList");
+  const filterInput = $("glossaryFilter");
+  if (!list) return;
+  const items = state.teachingPack?.glossary_qa || [];
+  const q = (filterInput?.value || "").trim().toLowerCase();
+  const matched = q
+    ? items.filter((it) =>
+        `${it.question} ${it.answer} ${it.formula_hint}`.toLowerCase().includes(q)
+      )
+    : items;
+  if (!matched.length) {
+    list.innerHTML = `<div class="glossary-item"><div class="glossary-ref">未匹配到词条，试试「重心」「GM」「Cb」「站线」「干舷」。</div></div>`;
+    return;
+  }
+  list.innerHTML = matched
+    .map(
+      (it) => `
+      <details class="glossary-item">
+        <summary>${escHtml(it.question)}</summary>
+        <p class="glossary-ans">${escHtml(it.answer)}</p>
+        <div class="glossary-ref">${escHtml(it.formula_hint)} · 出处：${escHtml(it.whitelist_ref)}</div>
+      </details>`
+    )
+    .join("");
+}
+
 function renderTeaching(doc, title) {
   const box = $("teachingBox");
-  const teaching = doc.teaching;
-  if (!teaching) {
+  const modeChecked = $("modeTeaching").checked;
+  const teaching = doc?.teaching;
+  if (!modeChecked || (!teaching && !state.teachingPack)) {
     box.hidden = true;
     return;
   }
   box.hidden = false;
-  $("teachingTitle").textContent = `教学注释（${title}）`;
-  $("teachingNotes").innerHTML = teaching.notes.map((n) => `<li>${n}</li>`).join("");
-  $("teachingSources").textContent = "出处：" + teaching.sources.join("；");
+  if (teaching) {
+    $("teachingTitle").textContent = `教学注释（${title}）`;
+    $("teachingNotes").innerHTML = teaching.notes.map((n) => `<li>${escHtml(n)}</li>`).join("");
+    $("teachingSources").textContent = "出处：" + teaching.sources.join("；");
+  }
+  loadTeachingPack().then(() => {
+    renderCurriculum();
+    renderGlossary();
+  });
+}
+
+function setHeelDeg(deg) {
+  const clamped = Math.max(-30, Math.min(30, Number(deg) || 0));
+  const hs = $("heelSlider");
+  if (!hs) return;
+  hs.value = Math.round(clamped * 10);
+  scheduleHeel();
+}
+
+function drawGzCurve(doc) {
+  const canvas = $("gzCanvas");
+  if (!canvas) return;
+  const rect = canvas.getBoundingClientRect();
+  const cssW = rect.width > 40 ? Math.round(rect.width) : 340;
+  const cssH = rect.height > 40 ? Math.round(rect.height) : 145;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
+    canvas.width = Math.round(cssW * dpr);
+    canvas.height = Math.round(cssH * dpr);
+  }
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cssW, cssH);
+
+  if (!doc || !doc.points || !doc.points.length) return;
+  const pts = doc.points;
+  const padL = 34, padR = 10, padT = 14, padB = 22;
+  const iw = Math.max(40, cssW - padL - padR);
+  const ih = Math.max(30, cssH - padT - padB);
+  const vals = pts.map((p) => Number(p.gz_m));
+  const yMin = Math.min(-0.35, Math.min(...vals) * 1.12);
+  const yMax = Math.max(0.45, Math.max(...vals) * 1.15);
+  const xpx = (a) => padL + (Math.max(0, Math.min(80, a)) / 80) * iw;
+  const ypx = (v) => padT + ((yMax - v) / (yMax - yMin || 1)) * ih;
+
+  const y0 = ypx(0);
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.28)";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(padL, y0);
+  ctx.lineTo(padL + iw, y0);
+  ctx.stroke();
+
+  const yImo = ypx(0.2);
+  if (yImo >= padT && yImo <= padT + ih) {
+    ctx.strokeStyle = "rgba(52, 211, 153, 0.45)";
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.moveTo(xpx(30), yImo);
+    ctx.lineTo(xpx(80), yImo);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  ctx.fillStyle = "#7a7a7a";
+  ctx.font = '10px "Segoe UI", "Microsoft YaHei", sans-serif';
+  ctx.fillText("0°", padL - 4, cssH - 6);
+  ctx.fillText("30°", xpx(30) - 8, cssH - 6);
+  ctx.fillText("60°", xpx(60) - 8, cssH - 6);
+  ctx.fillText("80°", xpx(80) - 16, cssH - 6);
+  ctx.fillText(`${yMax.toFixed(1)}m`, 3, padT + 8);
+  ctx.fillText("0", 14, y0 + 3);
+  if (yMin < -0.1) ctx.fillText(`${yMin.toFixed(1)}`, 3, padT + ih);
+
+  ctx.beginPath();
+  ctx.moveTo(xpx(pts[0].angle_deg), y0);
+  pts.forEach((p) => ctx.lineTo(xpx(p.angle_deg), ypx(p.gz_m)));
+  ctx.lineTo(xpx(pts[pts.length - 1].angle_deg), y0);
+  ctx.closePath();
+  ctx.fillStyle = doc.capsizing_warning
+    ? "rgba(239, 68, 68, 0.16)"
+    : "rgba(96, 165, 250, 0.14)";
+  ctx.fill();
+
+  ctx.lineWidth = 2;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    ctx.strokeStyle = a.gz_m < 0 || b.gz_m < 0 ? "#ef4444" : "#f5f5f5";
+    ctx.beginPath();
+    ctx.moveTo(xpx(a.angle_deg), ypx(a.gz_m));
+    ctx.lineTo(xpx(b.angle_deg), ypx(b.gz_m));
+    ctx.stroke();
+  }
+
+  const absHeel = Math.min(80, Math.abs(state.heel || 0));
+  const hx = xpx(absHeel);
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.50)";
+  ctx.setLineDash([2, 2]);
+  ctx.beginPath();
+  ctx.moveTo(hx, padT);
+  ctx.lineTo(hx, padT + ih);
+  ctx.stroke();
+  ctx.setLineDash([]);
+}
+
+function renderStability(doc) {
+  state.stabilityDoc = doc;
+  const badge = $("gmBadge");
+  const eq = $("gmEquation");
+  const tbl = $("stabilityTable");
+  if (!doc) {
+    if (badge) { badge.textContent = "—"; badge.classList.remove("is-danger"); }
+    if (eq) { eq.textContent = ""; eq.classList.remove("is-capsize"); }
+    if (tbl) tbl.innerHTML = "";
+    drawGzCurve(null);
+    return;
+  }
+
+  state.kgM = doc.kg_m;
+  const slider = $("kgSlider");
+  if (slider) {
+    const minMm = Math.max(100, Math.round(Math.min(doc.kb_m * 0.3, doc.kg_m * 0.5) * 1000));
+    const maxMm = Math.max(minMm + 500, Math.round((doc.depth_m - 0.35) * 1000));
+    slider.min = minMm;
+    slider.max = maxMm;
+    slider.value = Math.max(minMm, Math.min(maxMm, Math.round(doc.kg_m * 1000)));
+    syncRangeTrack(slider);
+  }
+  if ($("kgLabel")) $("kgLabel").textContent = `${doc.kg_m.toFixed(2)} m`;
+
+  if (badge) {
+    if (doc.capsizing_warning) {
+      badge.textContent = `GM ${doc.gm0_m.toFixed(2)} m · 倾覆风险`;
+      badge.classList.add("is-danger");
+    } else if (doc.marginal_warning) {
+      badge.textContent = `GM +${doc.gm0_m.toFixed(2)} m · 偏小`;
+      badge.classList.remove("is-danger");
+    } else {
+      badge.textContent = `GM +${doc.gm0_m.toFixed(2)} m · 正常`;
+      badge.classList.remove("is-danger");
+    }
+  }
+
+  if (eq) {
+    eq.classList.toggle("is-capsize", Boolean(doc.capsizing_warning));
+    eq.textContent =
+      `KB ${doc.kb_m.toFixed(2)} + BMT ${doc.bmt_m.toFixed(2)} = KM ${doc.km_m.toFixed(2)} m；` +
+      `GM = KM − KG(${doc.kg_m.toFixed(2)}) = ${doc.gm0_m >= 0 ? "+" : ""}${doc.gm0_m.toFixed(2)} m` +
+      (doc.capsizing_warning
+        ? "（负初稳性：船略歪即倾覆/产生横倾角）"
+        : doc.marginal_warning
+          ? "（低于 IMO 0.15 m 最低门限）"
+          : "");
+  }
+
+  if (tbl) {
+    const critMap = {};
+    for (const c of doc.criteria || []) critMap[c.criterion_id] = c;
+    const c1 = critMap["IS Code 2.2.1(a)"];
+    const c2 = critMap["IS Code 2.2.2"];
+    const rows = [
+      ["最大复原力臂 GZmax", fmtCell(doc.gz_max_m.toFixed(3), `m @ ${doc.angle_max_deg.toFixed(1)}°`)],
+      ["稳性消失角", doc.angle_vanishing_deg == null ? "> 80° / 无正段" : fmtCell(doc.angle_vanishing_deg.toFixed(1), "°")],
+      ["IS Code 0~30° 面积", c1 ? fmtCell(c1.actual.toFixed(3), `m·rad (${c1.passed ? "通过" : "不通过"})`) : "—"],
+      ["IS Code 30° 力臂", c2 ? fmtCell(c2.actual.toFixed(3), `m (${c2.passed ? "通过" : "不通过"})`) : "—"],
+      ["IMO IS Code 2.2 总判", doc.all_passed ? "全部通过" : "存在不通过项"],
+    ];
+    tbl.innerHTML = rows.map((r) => `<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join("");
+  }
+
+  drawGzCurve(doc);
+}
+
+async function refreshStability(resetKg = false) {
+  if (!state.hullId || !state.snapshot || state.modelId) return;
+  if (state.stabilityCtrl) state.stabilityCtrl.abort();
+  const ctrl = new AbortController();
+  state.stabilityCtrl = ctrl;
+  const draft = Number($("draftSlider").value) / 1000;
+  const mode = $("modeTeaching").checked ? "teaching" : "engineering";
+  const kgParam = !resetKg && state.kgM != null ? `&kg=${state.kgM}` : "";
+  try {
+    const doc = await api(
+      `/api/hull/${encodeURIComponent(state.hullId)}/stability?draft=${draft}${kgParam}&mode=${mode}`,
+      ctrl.signal
+    );
+    renderStability(doc);
+    renderTeaching(doc, "完整稳性与倾覆演练");
+  } catch (err) {
+    if (err.name === "AbortError") return;
+    if (err.isRefusal && !resetKg) {
+      state.kgM = null;
+      await refreshStability(true);
+    } else if (!err.isRefusal) {
+      throw err;
+    }
+  }
+}
+
+function scheduleKg() {
+  if (!state.hullId || !state.snapshot || state.modelId) return;
+  const slider = $("kgSlider");
+  syncRangeTrack(slider);
+  const kg = Number(slider.value) / 1000;
+  state.kgM = kg;
+  if ($("kgLabel")) $("kgLabel").textContent = `${kg.toFixed(2)} m`;
+  markMissionDone("stability_capsize");
+  clearTimeout(state.kgTimer);
+  state.kgTimer = setTimeout(() => refreshStability(false), 110);
+}
+
+async function applyKgPreset(kind) {
+  if (!state.stabilityDoc) await refreshStability(true);
+  const doc = state.stabilityDoc;
+  if (!doc) return;
+  let targetKg = doc.km_m * 0.55;
+  if (kind === "marginal") targetKg = Math.max(0.2, doc.km_m - 0.1);
+  else if (kind === "capsize") targetKg = Math.min(doc.depth_m - 0.45, doc.km_m + 0.8);
+  else targetKg = Math.max(doc.kb_m * 0.4, Math.min(doc.km_m * 0.6, doc.depth_m - 0.8));
+
+  state.kgM = Number(targetKg.toFixed(3));
+  markMissionDone("stability_capsize");
+  await refreshStability(false);
+  if (kind === "capsize" && Math.abs(state.heel || 0) < 1.0) {
+    setHeelDeg(12);
+  } else if (kind === "safe" && Math.abs(state.heel || 0) > 0.1) {
+    setHeelDeg(0);
+  }
 }
 
 function renderTrim(doc) {
@@ -1964,10 +2673,12 @@ async function refreshHull() {
   // conventional shell is doubly curved, so auto-running just opened
   // the page with a red refusal nobody asked for (review round)
   clearUnfoldCard();
+  state.kgM = null;
+  state.stabilityDoc = null;
   $("unfoldX").value =
     `${(snap.lpp_m * 0.25).toFixed(0)}:${(snap.lpp_m * 0.75).toFixed(0)}`;
   $("unfoldZ").value = `0:${(snap.draft_m / 2).toFixed(1)}`;
-  await Promise.allSettled([refreshHydro(), refreshLines()]);
+  await Promise.allSettled([refreshHydro(), refreshLines(), refreshStability(true)]);
 }
 
 async function refreshHydro(withTrim = true) {
@@ -2098,17 +2809,24 @@ async function refreshHullList(keep) {
   } else {
     state.snapshot = null;
     state.linesGroups = null;
+    state.stabilityDoc = null;
+    state.kgM = null;
+    state.selectedCurve = null;
+    updateLinkedCurveBar();
     renderVesselDims(null);
     $("hydroTable").innerHTML = "";
     $("trimTable").innerHTML = "";
+    renderStability(null);
     $("hudAttitude").textContent = "";
     $("viewportTitle").textContent = "三维船体视口";
     setHullPanelsVisible(true);   // exiting model view on an EMPTY ledger
     clearUnfoldCard();
     disposeObject(state.hullGroup);
     disposeObject(state.hullWire);
+    disposeObject(state.highlight3dGroup);
     state.hullGroup = null;
     state.hullWire = null;
+    state.highlight3dGroup = null;
     const canvas = $("linesCanvas");
     canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height);
   }
@@ -2267,9 +2985,10 @@ function scheduleDraft() {
   updateHudAttitude();
   showWater(draft, state.trim, state.heel);
   drawLinesOverlay();
+  markMissionDone("hydrostatics");
   clearTimeout(state.draftTimer);
   state.draftTimer = setTimeout(() => {
-    Promise.allSettled([refreshHydro(false), refreshTrim()]);
+    Promise.allSettled([refreshHydro(false), refreshTrim(), refreshStability(false)]);
   }, 90);
 }
 
@@ -2286,6 +3005,8 @@ function scheduleAttitude(sliderId, timerKey) {
   updateHudAttitude();
   showWater(draft, trim, heel);
   drawLinesOverlay();
+  if (state.stabilityDoc) drawGzCurve(state.stabilityDoc);
+  markMissionDone("hydrostatics");
   clearTimeout(state[timerKey]);
   state[timerKey] = setTimeout(() => refreshTrim(), 90);
 }
@@ -2310,6 +3031,7 @@ async function init() {
   window.addEventListener("resize", () => {
     if (state.linesGroups && state.snapshot) drawLines(state.linesGroups, state.snapshot);
     if (state.unfoldDoc) drawUnfold(state.unfoldDoc);
+    if (state.stabilityDoc) drawGzCurve(state.stabilityDoc);
   });
 
   document.querySelectorAll(".tool-btn[data-tool]").forEach((btn) => {
@@ -2317,7 +3039,10 @@ async function init() {
   });
 
   document.querySelectorAll(".view-btn[data-cam]").forEach((btn) => {
-    btn.addEventListener("click", () => applyCamPreset(btn.dataset.cam));
+    btn.addEventListener("click", () => {
+      applyCamPreset(btn.dataset.cam);
+      markMissionDone("dimensions");
+    });
   });
 
   $("reset3dBtn").addEventListener("click", () => applyCamPreset("iso"));
@@ -2376,12 +3101,29 @@ async function init() {
   $("draftSlider").addEventListener("input", scheduleDraft);
   $("trimSlider").addEventListener("input", scheduleTrim);
   $("heelSlider").addEventListener("input", scheduleHeel);
+  $("kgSlider")?.addEventListener("input", scheduleKg);
+  document.querySelectorAll("[data-kg-preset]").forEach((btn) => {
+    btn.addEventListener("click", () => applyKgPreset(btn.dataset.kgPreset));
+  });
+  $("gzCanvas")?.addEventListener("click", (e) => {
+    const c = $("gzCanvas");
+    if (!c || !state.stabilityDoc) return;
+    const rect = c.getBoundingClientRect();
+    const padL = 34, padR = 10;
+    const iw = Math.max(40, rect.width - padL - padR);
+    const phi = Math.max(0, Math.min(80, ((e.clientX - rect.left - padL) / iw) * 80));
+    setHeelDeg(Math.min(30, Math.round(phi)));
+  });
+  $("glossaryFilter")?.addEventListener("input", renderGlossary);
   $("modeTeaching").addEventListener("change", () => {
+    loadTeachingPack();
     refreshHydro();
     refreshLines();
+    refreshStability(false);
   });
   $("snapshotBtn").addEventListener("click", exportSnapshot);
 
+  await loadTeachingPack();
   await refreshHullList(false);
   initLiveSync();
 }
