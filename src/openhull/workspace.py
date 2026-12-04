@@ -201,6 +201,41 @@ class Workspace:
         })
         return snapshot
 
+    def update_hull(self, table: OffsetsTable, hull_id: str, *,
+                    label: str | None = None,
+                    draft: float | None = None) -> HullSnapshot:
+        """Update an existing subdivision-sculpted hull snapshot in place."""
+        prev = self.hull(hull_id)
+        draft_val = (float(np.max(table.waterlines)) if draft is None
+                     else float(draft))
+        if not np.isfinite(draft_val) or not (
+                0.0 < draft_val <= float(np.max(table.waterlines))):
+            raise SpecValidationError(
+                "draft", draft_val,
+                f"0 < draft <= {float(np.max(table.waterlines))} m",
+                "updated hull draft must stay inside tabulated waterlines.")
+        hydro = hydrostatics_at(table, draft_val)
+        snapshot = HullSnapshot(
+            hull_id=hull_id,
+            label=prev.label if label is None else label,
+            lpp_m=float(table.lpp),
+            beam_m=float(table.beam),
+            draft_m=draft_val,
+            volume_m3=float(hydro.displacement_volume),
+            cb=float(hydro.cb),
+            stations=int(np.asarray(table.stations).size),
+            waterlines=int(np.asarray(table.waterlines).size),
+            step=len(self._events),
+        )
+        self._hulls[hull_id] = snapshot
+        self._tables[hull_id] = table
+        self._record("hull_updated", hull_id, {
+            "lpp_m": snapshot.lpp_m, "beam_m": snapshot.beam_m,
+            "draft_m": snapshot.draft_m, "volume_m3": snapshot.volume_m3,
+            "cb": snapshot.cb,
+        })
+        return snapshot
+
     def hull(self, hull_id: str) -> HullSnapshot:
         """The immutable snapshot behind one handle (refuses unknown)."""
         if hull_id not in self._hulls:

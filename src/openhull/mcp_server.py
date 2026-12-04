@@ -67,6 +67,7 @@ __all__ = [
     "tool_hull_register",
     "tool_hull_stl",
     "tool_hull_strength",
+    "tool_hull_subdiv",
     "tool_hull_template",
     "tool_hull_unfold",
     "tool_manoeuvring",
@@ -302,6 +303,8 @@ def tool_run(
     arrangement_dxf: bool = True,
     arrangement_chart: bool = True,
     hydro_curve_chart: bool = True,
+    lines_pdf: bool | None = None,
+    lines_dxf: bool | None = None,
     csv_step: float = 0.1,
     timeout_s: int = _DEFAULT_TIMEOUT_S["run"],
 ) -> str:
@@ -334,6 +337,13 @@ def tool_run(
         args += ["--arrangement-chart", str(out / "ga_schematic.png")]
     if hydro_curve_chart:
         args += ["--hydro-curve-chart", str(out / "hydrostatic_curves.png")]
+    want_any_visual = any((report, arrangement_dxf, arrangement_chart, hydro_curve_chart))
+    emit_lines_pdf = want_any_visual if lines_pdf is None else bool(lines_pdf)
+    emit_lines_dxf = want_any_visual if lines_dxf is None else bool(lines_dxf)
+    if emit_lines_pdf:
+        args += ["--lines-pdf", str(out / "lines_plan_engineering.pdf")]
+    if emit_lines_dxf:
+        args += ["--lines-dxf", str(out / "lines_plan_engineering.dxf")]
     run = _run_cli(args, cwd=out, timeout_s=timeout_s)
     artifacts = {
         "taskbook": tb,
@@ -341,6 +351,8 @@ def tool_run(
         "ga_schematic.dxf": out / "ga_schematic.dxf",
         "ga_schematic.png": out / "ga_schematic.png",
         "hydrostatic_curves.png": out / "hydrostatic_curves.png",
+        "lines_plan_engineering.pdf": out / "lines_plan_engineering.pdf",
+        "lines_plan_engineering.dxf": out / "lines_plan_engineering.dxf",
     }
     text = _payload(run, artifacts=artifacts)
     doc = json.loads(text)
@@ -481,6 +493,7 @@ def tool_hull_register(
     lpp: float = 0.0,
     beam: float = 0.0,
     draft: float = 0.0,
+    scattered: bool = False,
     workspace: str = "",
     timeout_s: int = _DEFAULT_TIMEOUT_S["hull"],
 ) -> str:
@@ -509,6 +522,8 @@ def tool_hull_register(
             csv_path = Path(tmp) / "table.csv"
             csv_path.write_text(table_csv, encoding="utf-8")
             argv.append(str(csv_path))
+            if scattered:
+                argv.append("--scattered")
             # the scales are DECLARATIONS: only pass what was actually
             # given (0.0 is the "not given" default, NOT a value — the
             # grid format derives its scales, the DTMB format refuses
@@ -539,6 +554,8 @@ def tool_hull_lines(
     output_dir: str = "",
     cad_dxf: bool = False,
     svg: bool = False,
+    pdf: bool = False,
+    dwg: bool = False,
     sheet: str = "A2",
     scale_denom: int = 0,
     timeout_s: int = _DEFAULT_TIMEOUT_S["hull"],
@@ -549,9 +566,10 @@ def tool_hull_lines(
     buttock take one value (m), diagonal takes diagonal@height@angle_deg
     (e.g. ``waterline@8,station@140,diagonal@2@45``).  ``mirror`` also
     cuts the y->-y side and merges the halves.  ``dxf`` emits the legacy
-    lines-plan DXF; ``cad_dxf`` and ``svg`` invoke the unified-scale ISO
-    A3/A2/A1 engineering drafting layout engine (shared datum scale,
-    title block, principal particulars table, Lpp/T dimensions).
+    lines-plan DXF; ``cad_dxf``, ``svg``, ``pdf``, and ``dwg`` invoke
+    the unified-scale ISO A3/A2/A1 engineering drafting layout engine
+    (shared datum scale, title block, principal particulars table,
+    Lpp/T dimensions; ``dwg`` requires an external ODA/AutoCAD converter).
     """
     out_dir = _default_out(output_dir, "hull_lines")
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -582,6 +600,18 @@ def tool_hull_lines(
             if scale_denom > 0:
                 argv += ["--scale-denom", str(scale_denom)]
             artifacts["lines_plan_engineering.svg"] = svg_path
+        if pdf:
+            pdf_path = out_dir / "lines_plan_engineering.pdf"
+            argv += ["--pdf", str(pdf_path), "--sheet", sheet]
+            if scale_denom > 0:
+                argv += ["--scale-denom", str(scale_denom)]
+            artifacts["lines_plan_engineering.pdf"] = pdf_path
+        if dwg:
+            dwg_path = out_dir / "lines_plan_engineering.dwg"
+            argv += ["--dwg", str(dwg_path), "--sheet", sheet]
+            if scale_denom > 0:
+                argv += ["--scale-denom", str(scale_denom)]
+            artifacts["lines_plan_engineering.dwg"] = dwg_path
         run = _run_cli(argv, cwd=Path(tmp), timeout_s=timeout_s)
     return _payload(run, artifacts=artifacts)
 
@@ -1134,6 +1164,75 @@ def tool_manoeuvring(
     return _payload(run)
 
 
+def tool_hull_subdiv(
+    control_net_yaml: str = "",
+    preset: str = "",
+    lpp_m: float = 48.0,
+    beam_m: float = 9.0,
+    depth_m: float = 4.5,
+    draft_m: float = 0.0,
+    levels: int = 3,
+    hull_id: str = "",
+    workspace: str = "",
+    pdf: bool = True,
+    cad_dxf: bool = True,
+    svg: bool = False,
+    dwg: bool = False,
+    stl: bool = False,
+    sheet: str = "A2",
+    output_dir: str = "",
+    timeout_s: int = _DEFAULT_TIMEOUT_S["hull"],
+) -> str:
+    """Create a DELFTship-style crease Catmull-Clark hull and export PDF/DXF/STL."""
+    out_dir = _default_out(output_dir, "hull_subdiv")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="openhull_mcp_subdiv_") as tmp:
+        argv = ["hull-subdiv", "--levels", str(levels), "--sheet", sheet]
+        if control_net_yaml:
+            npath = Path(tmp) / "control_net.yaml"
+            npath.write_text(control_net_yaml, encoding="utf-8")
+            argv += ["--net", str(npath)]
+        elif preset:
+            argv += [
+                "--preset", preset,
+                "--lpp", str(lpp_m),
+                "--beam", str(beam_m),
+                "--depth", str(depth_m),
+            ]
+        if draft_m > 0.0:
+            argv += ["--draft", str(draft_m)]
+        if hull_id:
+            ws_path = _workspace_arg(workspace, tmp)
+            argv += ["--as-hull-id", hull_id, "--workspace", ws_path]
+        stem = hull_id or preset or "subdiv_hull"
+        artifacts: dict[str, Path] = {}
+        net_out = out_dir / f"{stem}_control_net.json"
+        argv += ["--net-out", str(net_out)]
+        artifacts[net_out.name] = net_out
+        if pdf:
+            p_pdf = out_dir / f"{stem}_lines.pdf"
+            argv += ["--pdf", str(p_pdf)]
+            artifacts[p_pdf.name] = p_pdf
+        if cad_dxf:
+            p_dxf = out_dir / f"{stem}_lines.dxf"
+            argv += ["--cad-dxf", str(p_dxf)]
+            artifacts[p_dxf.name] = p_dxf
+        if svg:
+            p_svg = out_dir / f"{stem}_lines.svg"
+            argv += ["--svg", str(p_svg)]
+            artifacts[p_svg.name] = p_svg
+        if dwg:
+            p_dwg = out_dir / f"{stem}_lines.dwg"
+            argv += ["--dwg", str(p_dwg)]
+            artifacts[p_dwg.name] = p_dwg
+        if stl:
+            p_stl = out_dir / f"{stem}.stl"
+            argv += ["--stl", str(p_stl)]
+            artifacts[p_stl.name] = p_stl
+        run = _run_cli(argv, cwd=Path(tmp), timeout_s=timeout_s)
+    return _payload(run, artifacts=artifacts)
+
+
 def taskbook_template_text() -> str:
     """Return the packaged task book template (JBC-anchored example).
 
@@ -1204,7 +1303,11 @@ def build_server():
             "transom craft resistance; openhull_manoeuvring computes Nomoto "
             "K/T indices from measured trials or 10 derivatives (explicitly "
             "refusing L/B/T alone); openhull_calcbook exports structured "
-            "engineering calculation books with step-by-step audit traces. " +
+            "engineering calculation books with step-by-step audit traces; "
+            "openhull_hull_subdiv builds DELFTship-style crease-weighted "
+            "Catmull-Clark subdivision hulls (subdiv_chine, subdiv_bulbous, "
+            "subdiv_barge, or custom control nets) and delivers vector "
+            "PDF/DXF lines plans and watertight CFD STL directly. " +
             "The toolchain "
             "refuses out-of-applicability inputs with a stated reason — "
             "never bypass a refusal by editing the guard; fix the task "
@@ -1227,6 +1330,7 @@ def build_server():
         (tool_hull_attitude, "openhull_hull_attitude"),
         (tool_hull_iges, "openhull_hull_iges"),
         (tool_hull_template, "openhull_hull_template"),
+        (tool_hull_subdiv, "openhull_hull_subdiv"),
         (tool_hull_model, "openhull_hull_model"),
         (tool_hull_ffd, "openhull_hull_ffd"),
         (tool_hull_stl, "openhull_hull_stl"),

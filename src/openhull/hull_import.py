@@ -36,6 +36,7 @@ from .spec import SpecValidationError
 __all__ = [
     "load_feature_curve_csv",
     "load_offsets_grid_csv",
+    "load_scattered_offsets",
 ]
 
 _GRID_HEADER = "station_m"
@@ -302,3 +303,195 @@ def load_feature_curve_csv(path: str, *, role: str,
         points.append((x, y, z))
     return FeatureCurve(role=role, continuity=continuity,
                         points=tuple(points), name=name)
+
+
+def load_scattered_offsets(
+    source: str,
+    *,
+    is_text: bool = False,
+    n_stations: int = 21,
+    n_waterlines: int = 13,
+    lpp: float | None = None,
+    beam: float | None = None,
+    draft: float | None = None,
+    station_tol: float | None = None,
+) -> tuple[OffsetsTable, dict]:
+    """Tolerantly import scattered ``x, y, z`` station points or structured grid CSV.
+
+    Handles:
+      1) Standard self-describing ``station_m, wl_<h>...`` CSVs cleanly;
+      2) Generic 3-column ``x, y, z`` offset files (CSV / whitespace / ``#`` comments),
+         clustering into transverse stations, sorting waterlines per station, and
+         resampling honestly onto a Simpson-compatible ``OffsetsTable``.
+
+    Always audits and reports detected extents and resampling counts; refuses
+    degenerate (<3 stations, <2 vertical samples, negative half-breadths) per §6.
+    """
+    import tempfile
+    from pathlib import Path
+
+    if not is_text:
+        src_path = Path(source)
+        if not src_path.is_file():
+            raise SpecValidationError(
+                "offsets file", source, "an existing readable CSV/TXT offsets file",
+                "the offsets file could not be found.",
+            )
+        raw_text = src_path.read_text(encoding="utf-8-sig")
+    else:
+        raw_text = str(source)
+
+    non_blank = [
+        ln.strip() for ln in raw_text.splitlines()
+        if ln.strip() and not ln.strip().startswith("#")
+    ]
+    if not non_blank:
+        raise SpecValidationError(
+            "offsets data", "<empty>", "non-empty offsets grid or x y z station rows",
+            "no data rows were found in the uploaded offsets input.",
+        )
+
+    first_tokens = [tok.strip().lower() for tok in non_blank[0].replace(",", " ").split()]
+    if first_tokens and first_tokens[0] == _GRID_HEADER:
+        with tempfile.TemporaryDirectory(prefix="openhull_grid_") as tmp:
+            p = Path(tmp) / "grid.csv"
+            p.write_text(raw_text, encoding="utf-8")
+            tbl = load_offsets_grid_csv(
+                str(p), lpp=lpp, beam=beam, n_stations=n_stations,
+                n_waterlines=n_waterlines,
+            )
+        return tbl, {
+            "format": "grid_csv",
+            "stations_input": len(non_blank) - 1,
+            "lpp_m": float(tbl.lpp),
+            "beam_m": float(tbl.beam),
+            "draft_m": float(tbl.waterlines[-1]),
+            "note": "self-describing station_m/wl_* CSV imported strictly.",
+        }
+
+    # Parse generic 3-column x, y, z rows (allow optional non-numeric header row)
+    pts: list[tuple[float, float, float]] = []
+    for idx, ln in enumerate(non_blank):
+        cleaned = ln.replace(",", " ").replace(";", " ").replace("\t", " ")
+        parts = [tok for tok in cleaned.split() if tok]
+        if len(parts) < 3:
+            if idx == 0:
+                continue
+            raise SpecValidationError(
+                f"offsets row {idx + 1}", ln, "three numeric columns: x y z",
+                "scattered section import expects x (m), half-breadth y (m), height z (m).",
+            )
+        try:
+            x, y, z = float(parts[0]), float(parts[1]), float(parts[2])
+        except ValueError as err:
+            if idx == 0:
+                continue  # ignore header line such as "x_m y_m z_m"
+            raise SpecValidationError(
+                f"offsets row {idx + 1}", ln, "numeric x y z coordinates",
+                f"non-numeric value in scattered offsets ({err}).",
+            ) from err
+        if not all(math.isfinite(v) for v in (x, y, z)):
+            raise SpecValidationError(
+                f"offsets row {idx + 1}", ln, "finite numbers",
+                "non-finite coordinates cannot describe a hull.",
+            )
+        if y < -1e-6:
+            raise SpecValidationError(
+                "half-breadths", y, "moulded half-breadths >= 0",
+                "negative half-breadth found; scattered importer expects non-negative |y| offsets.",
+            )
+        pts.append((x, max(0.0, y), z))
+
+    if len(pts) < 6:
+        raise SpecValidationError(
+            "scattered offsets", len(pts), ">= 6 finite (x, y, z) points across >= 3 stations",
+            "too few valid points to reconstruct a hull table.",
+        )
+
+    arr = np.asarray(pts, dtype=float)
+    x_min, x_max = float(arr[:, 0].min()), float(arr[:, 0].max())
+    z_min, z_max = float(arr[:, 2].min()), float(arr[:, 2].max())
+    lpp_data = x_max - x_min
+    z_top = float(draft) if draft is not None else z_max
+    if lpp_data <= 1e-6 or z_top <= z_min + 1e-6:
+        raise SpecValidationError(
+            "scattered bounds", (lpp_data, z_top - z_min), "positive Lpp and height extent",
+            "scattered points collapse longitudinally or vertically.",
+        )
+
+    tol_x = float(station_tol) if station_tol is not None else max(1e-4 * lpp_data, 1e-5)
+    order = np.argsort(arr[:, 0])
+    sorted_pts = arr[order]
+    clusters: list[list[np.ndarray]] = []
+    cur_x = float(sorted_pts[0, 0])
+    cur_grp: list[np.ndarray] = [sorted_pts[0]]
+    for row in sorted_pts[1:]:
+        if abs(float(row[0]) - cur_x) <= tol_x:
+            cur_grp.append(row)
+        else:
+            clusters.append(cur_grp)
+            cur_x = float(row[0])
+            cur_grp = [row]
+    clusters.append(cur_grp)
+
+    if len(clusters) < 3:
+        raise SpecValidationError(
+            "station count", len(clusters), ">= 3 distinct longitudinal stations",
+            "a ship offsets table requires at least 3 distinct stations along x.",
+        )
+
+    st_xs: list[float] = []
+    wl_grid = np.linspace(z_min, z_top, n_waterlines)
+    rows_interp: list[np.ndarray] = []
+    for grp in clusters:
+        g_arr = np.vstack(grp)
+        if g_arr.shape[0] < 2:
+            raise SpecValidationError(
+                "station sample count", int(g_arr.shape[0]), ">= 2 z heights per station",
+                f"station around x={g_arr[:, 0].mean():.3f} has only one point; cannot interpolate height profile.",
+            )
+        # Merge duplicate z points conservatively using max y
+        z_order = np.argsort(g_arr[:, 2])
+        g_s = g_arr[z_order]
+        z_uniq, inverse = np.unique(np.round(g_s[:, 2], 7), return_inverse=True)
+        y_uniq = np.zeros(len(z_uniq), dtype=float)
+        for k_idx in range(len(z_uniq)):
+            y_uniq[k_idx] = float(g_s[inverse == k_idx, 1].max())
+        if len(z_uniq) < 2:
+            raise SpecValidationError(
+                "station heights", len(z_uniq), ">= 2 distinct z levels per station",
+                f"station around x={g_arr[:, 0].mean():.3f} has identical z heights.",
+            )
+        st_xs.append(float(g_arr[:, 0].mean()) - x_min)
+        rows_interp.append(np.interp(wl_grid, z_uniq, y_uniq, left=y_uniq[0], right=y_uniq[-1]))
+
+    tab_x = np.asarray(st_xs, dtype=float)
+    tab_x = tab_x * (lpp_data / max(float(tab_x[-1] - tab_x[0]), 1e-12)) if lpp is None else (
+        tab_x * (float(lpp) / max(float(tab_x[-1]), 1e-12))
+    )
+    tab_x[0] = 0.0
+    lpp_final = float(lpp) if lpp is not None else lpp_data
+    tab_x[-1] = lpp_final
+    raw_mat = np.vstack(rows_interp)
+    beam_final = float(beam) if beam is not None else float(2.0 * raw_mat.max())
+    if beam is not None and float(raw_mat.max()) > 1e-12:
+        raw_mat = raw_mat * (0.5 * beam_final / float(raw_mat.max()))
+    if beam_final <= 1e-9:
+        raise SpecValidationError(
+            "beam", beam_final, "positive hull beam > 0",
+            "scattered offsets have zero breadth everywhere.",
+        )
+
+    tbl = _uniform_resample(
+        tab_x, wl_grid - z_min, raw_mat,
+        n_stations=n_stations, n_waterlines=n_waterlines, beam=beam_final,
+    )
+    return tbl, {
+        "format": "scattered_xyz",
+        "stations_input": len(clusters),
+        "points_total": len(pts),
+        "lpp_m": float(tbl.lpp),
+        "beam_m": float(tbl.beam),
+        "draft_m": float(tbl.waterlines[-1]),
+        "note": "scattered (x, y, z) stations clustered and linearly resampled onto uniform Simpson grid.",
+    }

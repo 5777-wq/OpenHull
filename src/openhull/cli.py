@@ -792,6 +792,8 @@ def run_taskbook(taskbook_path: str,
                  report_path: str | None = None,
                  arrangement_dxf_path: str | None = None,
                  arrangement_chart_path: str | None = None,
+                 lines_pdf_path: str | None = None,
+                 lines_dxf_path: str | None = None,
                  hydro_step: float = 0.1) -> dict:
     """Run the design chain for one task book; returns the summary dict.
 
@@ -1204,6 +1206,34 @@ def run_taskbook(taskbook_path: str,
         summary["arrangement_dxf"] = arrangement_dxf_written
     if arrangement_chart_written:
         summary["arrangement_chart"] = arrangement_chart_written
+    if lines_pdf_path or lines_dxf_path:
+        from .cad_layout import (
+            save_engineering_lines_dxf,
+            save_engineering_lines_pdf,
+        )
+
+        lines_title = f"{data.get('taskbook_id') or 'OPENHULL'} LINES PLAN"
+        lines_principals = {
+            "lpp_m": float(balance.lpp),
+            "beam_m": float(balance.beam),
+            "draft_m": float(balance.draft),
+            "cb": float(hydro_design.cb),
+            "displacement_m3": float(hydro_design.displacement_volume),
+        }
+        if lines_pdf_path:
+            pdf_target = _path(lines_pdf_path)
+            pdf_spec = save_engineering_lines_pdf(
+                hull, pdf_target, sheet="A2", title=lines_title,
+                principals=lines_principals,
+            )
+            summary["lines_plan_pdf"] = pdf_spec.path
+        if lines_dxf_path:
+            dxf_target = _path(lines_dxf_path)
+            dxf_spec = save_engineering_lines_dxf(
+                hull, dxf_target, sheet="A2", title=lines_title,
+                principals=lines_principals,
+            )
+            summary["lines_plan_dxf"] = dxf_spec.path
     return summary
 
 
@@ -1694,7 +1724,7 @@ def _run_hull_model(args) -> int:
 def _run_hull_register(args) -> int:
     """hull-register: put a hull under a handle in the shared ledger."""
     from .geometry import load_offsets_csv
-    from .hull_import import load_offsets_grid_csv
+    from .hull_import import load_offsets_grid_csv, load_scattered_offsets
     from .workspace import Workspace
 
     if args.parent and args.csv:
@@ -1704,9 +1734,14 @@ def _run_hull_register(args) -> int:
         raise RuntimeError(
             "give an offsets CSV (with --lpp/--beam/--draft) or "
             "--parent NAME")
+    import_audit = None
     if args.csv:
         csv_path = _path(args.csv)
-        if _is_grid_csv(str(csv_path)):
+        if getattr(args, "scattered", False):
+            table, import_audit = load_scattered_offsets(
+                str(csv_path), lpp=args.lpp, beam=args.beam, draft=args.draft,
+            )
+        elif _is_grid_csv(str(csv_path)):
             # self-describing grid (station_m + wl_<height> columns,
             # Stage 2 C1): the table carries its own scales, so
             # --lpp/--beam are optional VALIDATED declarations here
@@ -1739,14 +1774,17 @@ def _run_hull_register(args) -> int:
     snap = ws.register_hull(table, args.hull_id, label=args.label,
                             draft=args.draft)
     target = ws.save(ws_path)
-    _emit_json({
+    out_doc = {
         "ok": True,
         "snapshot": snap.to_dict(),
         "workspace": str(target),
         "hull_ids": list(ws.hull_ids()),
         "mode": "engineering",
         "note": _WORKSPACE_NOTE,
-    })
+    }
+    if import_audit is not None:
+        out_doc["import_audit"] = import_audit
+    _emit_json(out_doc)
     _perr(f"workspace ledger -> {target}")
     return 0
 
@@ -1794,9 +1832,11 @@ def _run_hull_lines(args) -> int:
         dxf_path = save_lines_plan_dxf(raw, str(_path(args.dxf)), curves=curves)
         doc["dxf"] = dxf_path
         _perr(f"lines-plan DXF -> {dxf_path}")
-    if args.cad_dxf or args.svg:
+    if args.cad_dxf or args.svg or args.pdf or args.dwg:
         from .cad_layout import (
+            save_engineering_lines_dwg,
             save_engineering_lines_dxf,
+            save_engineering_lines_pdf,
             save_engineering_lines_svg,
         )
 
@@ -1823,6 +1863,28 @@ def _run_hull_lines(args) -> int:
             )
             doc["svg"] = spec.to_dict()
             _perr(f"engineering SVG ({spec.sheet} {spec.scale_label}) -> {spec.path}")
+        if args.pdf:
+            spec = save_engineering_lines_pdf(
+                table,
+                _path(args.pdf),
+                sheet=args.sheet,
+                scale_denom=args.scale_denom,
+                title=title,
+                curves=curves,
+            )
+            doc["pdf"] = spec.to_dict()
+            _perr(f"engineering PDF ({spec.sheet} {spec.scale_label}) -> {spec.path}")
+        if args.dwg:
+            spec = save_engineering_lines_dwg(
+                table,
+                _path(args.dwg),
+                sheet=args.sheet,
+                scale_denom=args.scale_denom,
+                title=title,
+                curves=curves,
+            )
+            doc["dwg"] = spec.to_dict()
+            _perr(f"engineering DWG ({spec.sheet} {spec.scale_label}) -> {spec.path}")
     _emit_json(doc)
     return 0
 
@@ -2396,6 +2458,14 @@ def main(argv: list[str] | None = None) -> int:
         "--arrangement-chart", default=None, metavar="PATH",
         help="also render the arrangement schematic chart (task 4.2)",
     )
+    run.add_argument(
+        "--lines-pdf", default=None, metavar="PATH",
+        help="also export unified-scale ISO A2 vector PDF lines plan",
+    )
+    run.add_argument(
+        "--lines-dxf", default=None, metavar="PATH",
+        help="also export unified-scale ISO A2 12-layer CAD DXF lines plan",
+    )
     opt = sub.add_parser(
         "optimize",
         help="scan the dimension-ratio space for feasible designs "
@@ -2477,8 +2547,44 @@ def main(argv: list[str] | None = None) -> int:
     hull_register.add_argument("--draft", type=float, default=None,
                                help="design/top draft in m (CSV source)")
     hull_register.add_argument(
+        "--scattered", action="store_true",
+        help="accept unordered/whitespace-or-CSV (x, y, z) station points "
+             "and cluster/resample cleanly onto an OffsetsTable")
+    hull_register.add_argument(
         "--workspace", default=".openhull_workspace.json",
         help="ledger file (default ./.openhull_workspace.json)")
+
+    hull_subdiv = sub.add_parser(
+        "hull-subdiv",
+        help="DELFTship-style crease-weighted Catmull-Clark subdivision hull "
+             "from a control cage or preset -> watertight mesh, lines PDF/DXF/DWG, "
+             "CFD STL, and workspace ledger handle",
+    )
+    hull_subdiv.add_argument(
+        "--preset", default=None,
+        help="parametric control-cage preset (subdiv_chine | subdiv_bulbous | subdiv_barge)")
+    hull_subdiv.add_argument(
+        "--net", default=None, metavar="JSON_OR_YAML",
+        help="path to an openhull-subdiv-v1 control net (vertices/faces/crease_edges)")
+    hull_subdiv.add_argument("--lpp", type=float, default=48.0, help="preset Lpp, m")
+    hull_subdiv.add_argument("--beam", type=float, default=9.0, help="preset beam, m")
+    hull_subdiv.add_argument("--depth", type=float, default=4.5, help="preset depth, m")
+    hull_subdiv.add_argument("--draft", type=float, default=None, help="design draft, m")
+    hull_subdiv.add_argument("--levels", type=int, default=3, help="Catmull-Clark levels (0..5)")
+    hull_subdiv.add_argument("--as-hull-id", default=None, help="register into workspace under this handle")
+    hull_subdiv.add_argument("--label", default="", help="human-readable hull label")
+    hull_subdiv.add_argument("--workspace", default=".openhull_workspace.json")
+    hull_subdiv.add_argument("--net-out", default=None, metavar="JSON_PATH", help="save control cage JSON")
+    hull_subdiv.add_argument("--pdf", default=None, metavar="PDF_PATH", help="export ISO A3/A2/A1 vector PDF")
+    hull_subdiv.add_argument("--cad-dxf", default=None, metavar="DXF_PATH", help="export ISO A3/A2/A1 CAD DXF")
+    hull_subdiv.add_argument("--svg", default=None, metavar="SVG_PATH", help="export ISO A3/A2/A1 SVG")
+    hull_subdiv.add_argument("--dwg", default=None, metavar="DWG_PATH", help="export R2018 DWG (needs external converter)")
+    hull_subdiv.add_argument("--stl", default=None, metavar="STL_PATH", help="export watertight CFD STL")
+    hull_subdiv.add_argument("--ascii", action="store_true", help="ASCII STL for --stl")
+    hull_subdiv.add_argument("--scale", type=float, default=1.0, help="scale factor for --stl")
+    hull_subdiv.add_argument("--sheet", choices=("A3", "A2", "A1", "a3", "a2", "a1"), default="A2")
+    hull_subdiv.add_argument("--scale-denom", type=int, default=None)
+    hull_subdiv.add_argument("--title", default=None)
 
     hull_lines = sub.add_parser(
         "hull-lines",
@@ -2511,9 +2617,15 @@ def main(argv: list[str] | None = None) -> int:
         "--svg", default=None, metavar="SVG_PATH",
         help="export unified-scale ISO A3/A2/A1 vector SVG lines plan")
     hull_lines.add_argument(
+        "--pdf", default=None, metavar="PDF_PATH",
+        help="export unified-scale ISO A3/A2/A1 printable vector PDF lines plan")
+    hull_lines.add_argument(
+        "--dwg", default=None, metavar="DWG_PATH",
+        help="export R2018 binary DWG (requires ODA File Converter or accoreconsole)")
+    hull_lines.add_argument(
         "--sheet", choices=("A3", "A2", "A1", "a3", "a2", "a1"),
         default="A2",
-        help="ISO sheet size for --cad-dxf / --svg (default A2)")
+        help="ISO sheet size for --cad-dxf / --svg / --pdf / --dwg (default A2)")
     hull_lines.add_argument(
         "--scale-denom", type=int, default=None, metavar="N",
         help="explicit drafting scale denominator 1:N for --cad-dxf/--svg "
@@ -3037,6 +3149,8 @@ def _run_run(args) -> int:
         report_path=args.report,
         arrangement_dxf_path=args.arrangement_dxf,
         arrangement_chart_path=args.arrangement_chart,
+        lines_pdf_path=args.lines_pdf,
+        lines_dxf_path=args.lines_dxf,
         hydro_step=args.csv_step,
     )
     # P2-1: the file forms combine freely; stdout can serve
@@ -3064,7 +3178,9 @@ def _run_run(args) -> int:
             ("hydrostatic curves chart", "hydrostatic_curve_chart"),
             ("design report", "report_path"),
             ("arrangement DXF", "arrangement_dxf"),
-            ("arrangement chart", "arrangement_chart")):
+            ("arrangement chart", "arrangement_chart"),
+            ("engineering lines PDF", "lines_plan_pdf"),
+            ("engineering lines DXF", "lines_plan_dxf")):
         if summary.get(key):
             _perr(f"{label} -> {summary[key]}")
     return 0
@@ -3750,6 +3866,186 @@ def _run_manoeuvring(args) -> int:
     return 0
 
 
+def _run_hull_subdiv(args) -> int:
+    """hull-subdiv: crease Catmull-Clark hull modeling + one-shot PDF/DXF/STL delivery."""
+    from .cad_layout import (
+        save_engineering_lines_dwg,
+        save_engineering_lines_dxf,
+        save_engineering_lines_pdf,
+        save_engineering_lines_svg,
+    )
+    from .cfd_export import write_watertight_stl
+    from .hull_mesh import model_mesh_volume
+    from .hull_stitch import cut_triangle_mesh, diagnose_mesh_seams
+    from .hydrostatics import hydrostatics_at
+    from .intersections import CutPlane, curves_for_drawing
+    from .model_registry import save_subdiv_cage, subdiv_path_for
+    from .subdiv_hull import (
+        SUBDIV_PRESETS,
+        SubdivControlNet,
+        preset_subdiv_hull,
+        subdiv_fairness_metrics,
+        subdiv_to_model_mesh,
+        subdiv_to_offsets_table,
+    )
+    from .workspace import Workspace
+
+    if args.net and args.preset:
+        raise SpecValidationError(
+            "hull-subdiv source", (args.net, args.preset), "either --net or --preset",
+            "specify either a control-net file (--net) or a preset (--preset), not both.",
+        )
+    if args.net:
+        net = SubdivControlNet.from_file(_path(args.net))
+        if args.levels is not None and args.levels != net.levels:
+            net = SubdivControlNet(
+                name=net.name, vertices=net.vertices, faces=net.faces,
+                crease_edges=net.crease_edges, symmetry=net.symmetry,
+                levels=int(args.levels), draft_m=args.draft or net.draft_m,
+            )
+    elif args.preset:
+        net = preset_subdiv_hull(
+            args.preset,
+            lpp_m=float(args.lpp),
+            beam_m=float(args.beam),
+            depth_m=float(args.depth),
+            draft_m=args.draft,
+            levels=int(args.levels),
+            name=args.label or args.as_hull_id or args.preset,
+        )
+    else:
+        raise SpecValidationError(
+            "hull-subdiv source", None, f"--net FILE or --preset one of {SUBDIV_PRESETS}",
+            "specify a control-cage file (--net) or a preset (--preset).",
+        )
+
+    mesh = subdiv_to_model_mesh(net)
+    diag = diagnose_mesh_seams(mesh)
+    fair = subdiv_fairness_metrics(mesh)
+    vol_full = model_mesh_volume(mesh) if diag.watertight else None
+    table = subdiv_to_offsets_table(net, draft_m=args.draft)
+    draft_eval = float(args.draft) if args.draft is not None else float(table.waterlines[-1])
+    hydro = hydrostatics_at(table, min(draft_eval, float(table.waterlines[-1])))
+
+    doc: dict = {
+        "ok": True,
+        "name": net.name,
+        "schema": "openhull-subdiv-v1",
+        "levels": int(net.levels),
+        "control_vertices": len(net.vertices),
+        "control_faces": len(net.faces),
+        "crease_edges": len(net.crease_edges),
+        "mesh": {
+            "n_vertices": diag.n_vertices,
+            "n_triangles": diag.n_triangles,
+            "watertight": diag.watertight,
+            "open_edges": diag.n_open_edges,
+            "nonmanifold_edges": diag.n_nonmanifold_edges,
+            "enclosed_volume_m3": float(vol_full) if vol_full is not None else None,
+        },
+        "fairness": {
+            "rms_angle_deficit_rad": fair["rms_angle_deficit_rad"],
+            "mean_laplacian_roughness_m": fair["mean_laplacian_roughness_m"],
+        },
+        "hydrostatics_at_draft": {
+            "lpp_m": float(table.lpp),
+            "beam_m": float(table.beam),
+            "draft_m": float(table.waterlines[-1]),
+            "cb": float(hydro.cb),
+            "displacement_m3": float(hydro.displacement_volume),
+        },
+    }
+
+    if args.net_out:
+        doc["control_net_file"] = str(net.save_json(_path(args.net_out)))
+
+    if args.as_hull_id:
+        ws_path = _path(args.workspace)
+        ws = Workspace.load(ws_path) if ws_path.is_file() else Workspace()
+        snap = ws.register_hull(table, args.as_hull_id, label=args.label or net.name,
+                                draft=float(table.waterlines[-1]))
+        target = ws.save(ws_path)
+        save_subdiv_cage(subdiv_path_for(ws_path), args.as_hull_id, net.to_dict())
+        doc["snapshot"] = snap.to_dict()
+        doc["workspace"] = str(target)
+        _perr(f"subdiv hull -> {args.as_hull_id} ({target})")
+
+    if args.stl:
+        rep = write_watertight_stl(
+            mesh.vertices, mesh.triangles, _path(args.stl),
+            binary=not args.ascii, solid_name=net.name,
+            scale_factor=float(args.scale), source_kind="subdiv_mesh",
+        )
+        doc["stl"] = rep.to_dict()
+        _perr(f"watertight STL -> {rep.path}")
+
+    if args.pdf or args.cad_dxf or args.svg or args.dwg:
+        x_lo, x_hi = float(mesh.vertices[:, 0].min()), float(mesh.vertices[:, 0].max())
+        z_lo, z_hi = float(mesh.vertices[:, 2].min()), float(mesh.vertices[:, 2].max())
+        half_b = 0.5 * float(table.beam)
+        lpp_m = x_hi - x_lo
+        z_span = z_hi - z_lo
+        st_fracs = (0.02, 0.08, 0.15, 0.25, 0.38, 0.50, 0.62, 0.75, 0.85, 0.92, 0.98)
+        wl_fracs = (0.08, 0.22, 0.40, 0.60, 0.80, 0.96)
+        bt_fracs = (0.20, 0.45, 0.70, 0.90)
+        planes: list[CutPlane] = []
+        for f in st_fracs:
+            xv = x_lo + lpp_m * f
+            planes.append(CutPlane("station", xv, 1.0, 0.0, 0.0, -xv, f"ST{f:.2f}"))
+        for f in wl_fracs:
+            zv = z_lo + z_span * f
+            planes.append(CutPlane("waterline", zv, 0.0, 0.0, 1.0, -zv, f"WL{zv:.2f}"))
+        for f in bt_fracs:
+            yv = half_b * f
+            planes.append(CutPlane("buttock", yv, 0.0, 1.0, 0.0, -yv, f"BT{yv:.2f}"))
+        raw_curves = []
+        for pl in planes:
+            try:
+                raw_curves.extend(cut_triangle_mesh(mesh.vertices, mesh.triangles, pl))
+            except SpecValidationError:
+                continue
+        grouped = curves_for_drawing(raw_curves)
+        principals = {
+            "lpp_m": float(lpp_m),
+            "beam_m": float(table.beam),
+            "draft_m": float(table.waterlines[-1]),
+            "cb": float(hydro.cb),
+            "displacement_m3": float(hydro.displacement_volume),
+        }
+        title = args.title or f"{net.name.upper()} LINES PLAN (SUBDIV)"
+        if args.pdf:
+            spec = save_engineering_lines_pdf(
+                None, _path(args.pdf), sheet=args.sheet,
+                scale_denom=args.scale_denom, title=title,
+                curves=grouped, principals=principals,
+            )
+            doc["pdf"] = spec.to_dict()
+        if args.cad_dxf:
+            spec = save_engineering_lines_dxf(
+                None, _path(args.cad_dxf), sheet=args.sheet,
+                scale_denom=args.scale_denom, title=title,
+                curves=grouped, principals=principals,
+            )
+            doc["cad_dxf"] = spec.to_dict()
+        if args.svg:
+            spec = save_engineering_lines_svg(
+                None, _path(args.svg), sheet=args.sheet,
+                scale_denom=args.scale_denom, title=title,
+                curves=grouped, principals=principals,
+            )
+            doc["svg"] = spec.to_dict()
+        if args.dwg:
+            spec = save_engineering_lines_dwg(
+                None, _path(args.dwg), sheet=args.sheet,
+                scale_denom=args.scale_denom, title=title,
+                curves=grouped, principals=principals,
+            )
+            doc["dwg"] = spec.to_dict()
+
+    _emit_json(doc)
+    return 0
+
+
 _COMMAND_HANDLERS = {
     "run": _run_run,
     "optimize": _run_optimize,
@@ -3757,6 +4053,7 @@ _COMMAND_HANDLERS = {
     "rao": _run_rao,
     "calcbook": _run_calcbook,
     "hull-register": _run_hull_register,
+    "hull-subdiv": _run_hull_subdiv,
     "hull-lines": _run_hull_lines,
     "hull-attitude": _run_hull_attitude,
     "hull-iges": _run_hull_iges,

@@ -29,13 +29,19 @@ from .spec import SpecValidationError
 
 __all__ = [
     "MODEL_REGISTRY_SCHEMA",
-    "registry_path_for",
+    "SUBDIV_REGISTRY_SCHEMA",
+    "get_subdiv_cage",
     "load_registry",
+    "load_subdiv_registry",
     "register_model",
+    "registry_path_for",
+    "save_subdiv_cage",
+    "subdiv_path_for",
 ]
 
 #: registry file schema tag - a refusal on mismatch beats guessing
 MODEL_REGISTRY_SCHEMA = "openhull-model-registry-v1"
+SUBDIV_REGISTRY_SCHEMA = "openhull-subdiv-registry-v1"
 
 
 def registry_path_for(workspace_path: str | Path) -> Path:
@@ -112,3 +118,60 @@ def register_model(path: str | Path, model_id: str, entry: dict) -> dict:
     target.write_text(json.dumps(doc, indent=2, ensure_ascii=False),
                       encoding="utf-8")
     return doc
+
+
+def subdiv_path_for(workspace_path: str | Path) -> Path:
+    """Sibling file storing editable Catmull-Clark control cages keyed by hull_id."""
+    return Path(str(workspace_path) + ".subdiv.json")
+
+
+def load_subdiv_registry(path: str | Path) -> dict:
+    """Read editable subdivision control-cage sidecar (missing file -> empty dict)."""
+    source = Path(path)
+    if not source.is_file():
+        return {"schema": SUBDIV_REGISTRY_SCHEMA, "cages": {}}
+    try:
+        doc = json.loads(source.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+        raise SpecValidationError(
+            "subdiv registry file", str(source),
+            "valid JSON written by OpenHull",
+            f"subdivision sidecar is unreadable ({error}).",
+        ) from error
+    if not isinstance(doc, dict) or doc.get("schema") != SUBDIV_REGISTRY_SCHEMA:
+        raise SpecValidationError(
+            "subdiv registry file", str(doc.get("schema") if isinstance(doc, dict) else type(doc).__name__),
+            f"schema tag {SUBDIV_REGISTRY_SCHEMA!r}",
+            "invalid subdivision sidecar schema.",
+        )
+    if not isinstance(doc.get("cages"), dict):
+        raise SpecValidationError(
+            "subdiv registry file", type(doc.get("cages")).__name__,
+            "mapping of hull_id -> control cage dict",
+            "subdivision sidecar 'cages' block must be a mapping.",
+        )
+    return doc
+
+
+def save_subdiv_cage(path: str | Path, hull_id: str, net_dict: dict) -> dict:
+    """Persist or update one hull_id's subdivision control net beside the workspace."""
+    if not isinstance(hull_id, str) or not hull_id.strip():
+        raise SpecValidationError(
+            "hull_id", hull_id, "non-empty hull_id handle",
+            "a subdivision control cage needs a hull_id handle.",
+        )
+    doc = load_subdiv_registry(path)
+    cages = doc.setdefault("cages", {})
+    doc["schema"] = SUBDIV_REGISTRY_SCHEMA
+    doc["cages"] = {**cages, hull_id: dict(net_dict)}
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(doc, indent=2, ensure_ascii=False), encoding="utf-8")
+    return doc
+
+
+def get_subdiv_cage(path: str | Path, hull_id: str) -> dict | None:
+    """Return the stored control cage dict for ``hull_id``, or ``None``."""
+    doc = load_subdiv_registry(path)
+    entry = doc["cages"].get(hull_id)
+    return dict(entry) if isinstance(entry, dict) else None
