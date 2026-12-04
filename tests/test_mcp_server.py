@@ -37,6 +37,7 @@ SCAN_TASKBOOK = "examples/taskbook_bulk_carrier_scan16kn.yaml"
 
 MCP_TOOLS = {
     "openhull_version", "openhull_check", "openhull_run",
+    "openhull_calcbook",
     "openhull_optimize", "openhull_rao",
     # Stage 1 handle-based hull tools (blueprint 2026-11-27)
     "openhull_hull_register", "openhull_hull_lines",

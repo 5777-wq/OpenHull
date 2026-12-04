@@ -54,6 +54,7 @@ __all__ = [
     "build_server",
     "main",
     "taskbook_template_text",
+    "tool_calcbook",
     "tool_check",
     "tool_hull_attitude",
     "tool_hull_ffd",
@@ -343,6 +344,45 @@ def tool_run(
         if result_json.is_file():
             doc["artifacts"]["result.json"] = str(result_json.resolve())
     return json.dumps(doc, ensure_ascii=False, indent=2)
+
+
+def tool_calcbook(
+    taskbook_yaml: str,
+    format: str = "md",
+    mode: str = "teaching",
+    output_dir: str = "",
+    csv_step: float = 0.1,
+    timeout_s: int = _DEFAULT_TIMEOUT_S["run"],
+) -> str:
+    """Build a textbook-traceable AuditTrace calculation book (Stage 4).
+
+    Inputs: ``taskbook_yaml`` — task book YAML text; ``format`` —
+    ``md`` (Markdown + LaTeX, default), ``html`` (standalone offline
+    HTML, zero external CDN), or ``tex`` (standalone LaTeX); ``mode`` —
+    ``teaching`` (default, with plain physical intuition notes) or
+    ``engineering``; ``output_dir`` (default ``<cwd>/openhull_out/calcbook``).
+    Output: JSON with ``result`` (``openhull-calcbook-v1`` schema carrying
+    every §5 formula citation, substituted values, and §6 guard status)
+    and ``artifacts`` pointing to ``calcbook.<ext>``.
+    """
+    ext = format.lower()
+    if ext == "latex":
+        ext = "tex"
+    out = _default_out(output_dir, "calcbook")
+    out.mkdir(parents=True, exist_ok=True)
+    tb = out / "taskbook.yaml"
+    _write_taskbook(taskbook_yaml, tb)
+    target = out / f"calcbook.{ext}"
+    argv = [
+        "calcbook", str(tb),
+        "--format", ext,
+        "--mode", mode,
+        "--csv-step", str(csv_step),
+        "--out", str(target),
+        "--json",
+    ]
+    run = _run_cli(argv, cwd=out, timeout_s=timeout_s)
+    return _payload(run, artifacts={"taskbook": tb, target.name: target})
 
 
 def tool_optimize(
@@ -1040,6 +1080,7 @@ def build_server():
         (tool_version, "openhull_version"),
         (tool_check, "openhull_check"),
         (tool_run, "openhull_run"),
+        (tool_calcbook, "openhull_calcbook"),
         (tool_optimize, "openhull_optimize"),
         (tool_rao, "openhull_rao"),
         (tool_hull_register, "openhull_hull_register"),

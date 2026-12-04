@@ -2791,6 +2791,33 @@ def main(argv: list[str] | None = None) -> int:
         "--no-browser", action="store_true",
         help="do not auto-open the browser")
 
+    calcbook = sub.add_parser(
+        "calcbook",
+        help="generate a textbook-traceable calculation book with "
+             "AuditTrace (Markdown / offline HTML / LaTeX / JSON, Stage 4)",
+    )
+    calcbook.add_argument("taskbook", help="path to the task book YAML")
+    calcbook.add_argument(
+        "--format", choices=("md", "html", "tex"), default="md",
+        help="calculation book format: md (default), html (offline), tex",
+    )
+    calcbook.add_argument(
+        "--out", default=None, metavar="PATH",
+        help="write calculation book file to PATH (prints to stdout if omitted)",
+    )
+    calcbook.add_argument(
+        "--json", action="store_true",
+        help="print the structured openhull-calcbook-v1 AuditTrace JSON",
+    )
+    calcbook.add_argument(
+        "--mode", choices=("teaching", "engineering"), default="teaching",
+        help="teaching (with physical intuition notes, default) or engineering",
+    )
+    calcbook.add_argument(
+        "--csv-step", type=float, default=0.1, metavar="FRACTION",
+        help="hydrostatics draft step fraction (default 0.1)",
+    )
+
     args = parser.parse_args(argv)
 
     try:
@@ -3347,11 +3374,46 @@ def _run_optimize(args) -> None:
     _pout(f"                     {json_path}")
 
 
+def _run_calcbook(args) -> int:
+    """calcbook: generate a textbook-traceable AuditTrace calculation book."""
+    from .calcbook import (
+        build_calcbook,
+        render_calcbook_html,
+        render_calcbook_latex,
+        render_calcbook_markdown,
+        write_calcbook,
+    )
+
+    book = build_calcbook(
+        str(_path(args.taskbook)),
+        mode=args.mode,
+        hydro_step=args.csv_step,
+    )
+    written: str | None = None
+    if args.out:
+        written = str(write_calcbook(book, _path(args.out), fmt=args.format))
+        _perr(f"calcbook -> {written}")
+    if args.json:
+        payload = book.to_dict()
+        if written:
+            payload["output_file"] = written
+        _emit_json(payload)
+    elif not written:
+        renderers = {
+            "md": render_calcbook_markdown,
+            "html": render_calcbook_html,
+            "tex": render_calcbook_latex,
+        }
+        _pout(renderers[args.format](book), end="")
+    return 0
+
+
 _COMMAND_HANDLERS = {
     "run": _run_run,
     "optimize": _run_optimize,
     "check": _run_check,
     "rao": _run_rao,
+    "calcbook": _run_calcbook,
     "hull-register": _run_hull_register,
     "hull-lines": _run_hull_lines,
     "hull-attitude": _run_hull_attitude,

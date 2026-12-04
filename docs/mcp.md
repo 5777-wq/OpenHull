@@ -114,12 +114,14 @@ Claude Desktop 相同的 JSON（字段名以该 harness 文档为准；stdio +
 | `openhull_hull_loading` | 标准装载工况：申报轻船 + 载项（工况以 **YAML 文本**传入，不是路径）→ 加权装配 → B2 平衡浮态 → Eq.4-38 自由液面修正初稳性 | 十秒~分钟级 |
 | `openhull_hull_damage` | 确定性破舱稳性（损失浮力法）：`Name[=mu][@S]` 破口语法 → 破舱平衡 → 剩余 GZ 曲线（**按受伤侧复原为正报臂，其平衡点即曲线零点**）+ 衡准判定（GM≥0.05、横倾 7°/12°、剩余 GZ≥0.10 且 ≥15°、面积≥0.015 m·rad）。概率法 SOLAS 2009 声明不做 | 十秒~分钟级 |
 | `openhull_hull_strength` | 总纵强度：静水剪力/弯矩链（重量梯形分布 − 船体浮力，含闭合修正）+ IACS/CCS 规则波浪弯矩 → 中剖面甲板/龙骨应力 vs 许用 175/K · 125/K。**两条波浪路线差 1.62 倍不可互验，只做规则路线**；真船闭合要求重量=浮力且重心=浮心 | 十秒~分钟级 |
+| `openhull_calcbook` | 教材级工程计算书与统一 `AuditTrace` 导出（Stage 4）：读任务书并输出教学展开版或工程简洁版的 Markdown / 离线独立 HTML / LaTeX（`.md` / `.html` / `.tex`），可附加 `--json` 步级溯源台账 | 秒~十秒级 |
 
 > **版本提示**：`openhull_hull_*` 句柄工具（Stage 1 起）、
 > `openhull_hull_template` / `openhull_hull_model`（Stage 2 接线轮
 > 新增）、`openhull_hull_ffd` / `openhull_hull_unfold`（A 轮
-> 新增）与 `openhull_hull_kn` / `_loading` / `_damage` / `_strength`
-> （Stage 3.7 新增，工具面 13→17）**尚未随
+> 新增）、`openhull_hull_kn` / `_loading` / `_damage` / `_strength`
+> （Stage 3.7 新增）与 `openhull_calcbook`
+> （Stage 4.1 新增，工具面 17→18）**尚未随
 > v1.11.0 发布**——照上面安装命令装 `@v1.11.0` 的环境里没有它们；要用请
 > 从 `@main` 源码安装（`uv tool install "git+...@main" --extra mcp`），
 > 或等下一个发布标签。

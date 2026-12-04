@@ -176,6 +176,16 @@ _LAZY_GROUPS: dict[str, tuple[str, ...]] = {
         "patch_from_offsets_skin",
     ),
     "workspace": ("HullSnapshot", "Workspace", "WorkspaceEvent"),
+    "calcbook": (
+        "AuditTraceStep",
+        "CalcBook",
+        "build_calcbook",
+        "build_calcbook_from_summary",
+        "render_calcbook_html",
+        "render_calcbook_latex",
+        "render_calcbook_markdown",
+        "write_calcbook",
+    ),
     "weight_balance": (
         "BULK_CARRIER_STEEL_EXPONENTS",
         "DEFAULT_WEIGHT_ALGORITHM",
