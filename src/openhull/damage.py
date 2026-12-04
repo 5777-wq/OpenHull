@@ -80,7 +80,7 @@ from .geometry import OffsetsTable
 from .hydrostatics import simpson
 from .loading import ConditionSpec, LoadingResult, load_condition
 from .spec import SpecValidationError
-from .stability import _area_centroid, _clip_below_line
+from .stability import _area_centroid, _clip_below_line, clip_halfplane_2d
 
 __all__ = [
     "DamagedCompartment",
@@ -321,38 +321,11 @@ def _clip_band(
     bounds, so a PORT band (negative y, the mirror of the declared
     starboard slice) clips as safely as a starboard one (each
     intersection stays one connected piece)."""
-    ring = _clip_halfplane_y(ring, y_lo, +1.0)          # y >= y_lo
-    ring = _clip_halfplane_y(ring, -y_hi, -1.0)         # y <= y_hi
-    ring = _clip_halfplane_y(ring, z0, +1.0, z=True)    # z >= z0
-    ring = _clip_halfplane_y(ring, -z1, -1.0, z=True)   # z <= z1
+    ring = clip_halfplane_2d(ring, -1.0, 0.0, y_lo)    # y >= y_lo
+    ring = clip_halfplane_2d(ring, 1.0, 0.0, -y_hi)    # y <= y_hi
+    ring = clip_halfplane_2d(ring, 0.0, -1.0, z0)      # z >= z0
+    ring = clip_halfplane_2d(ring, 0.0, 1.0, -z1)      # z <= z1
     return ring
-
-
-def _clip_halfplane_y(
-    ring: list[tuple[float, float]], bound: float, sign: float,
-    z: bool = False,
-) -> list[tuple[float, float]]:
-    """One SH pass keeping sign*coord >= bound (coord = y or z)."""
-    out: list[tuple[float, float]] = []
-    n = len(ring)
-    for k in range(n):
-        py, pz = ring[k]
-        qy, qz = ring[(k + 1) % n]
-        if z:
-            fp = sign * pz - bound
-            fq = sign * qz - bound
-        else:
-            fp = sign * py - bound
-            fq = sign * qy - bound
-        if fp >= 0.0:
-            out.append((py, pz))
-            if fq < 0.0:
-                r = fp / (fp - fq)
-                out.append((py + (qy - py) * r, pz + (qz - pz) * r))
-        elif fq >= 0.0:
-            r = fp / (fp - fq)
-            out.append((py + (qy - py) * r, pz + (qz - pz) * r))
-    return out
 
 
 def _flood_slice(

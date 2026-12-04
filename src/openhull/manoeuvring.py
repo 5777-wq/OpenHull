@@ -73,7 +73,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Any
 
-from .spec import SpecValidationError, within_band
+from .spec import SpecValidationError, require as _require
 
 __all__ = [
     "MANOEUVRING_KT_BANDS",
@@ -101,12 +101,6 @@ MANOEUVRING_KT_BANDS: dict[str, tuple[float, float, float, float,
     "whale_catcher": (57.0, 57.0, 1.30 * 0.8, 1.30 * 1.2, 0.80 * 0.8, 0.80 * 1.2),
     "patrol_boat": (51.5, 51.5, 1.70 * 0.8, 1.70 * 1.2, 1.60 * 0.8, 1.60 * 1.2),
 }
-
-
-def _require(cond: bool, field_name: str, value, constraint: str,
-             reason: str) -> None:
-    if not cond:
-        raise SpecValidationError(field_name, value, constraint, reason)
 
 
 @dataclass(frozen=True)

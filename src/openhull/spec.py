@@ -107,6 +107,10 @@ def _check(
         raise SpecValidationError(field, value, constraint, reason)
 
 
+#: Shared validation guard across OpenHull modules.
+require = _check
+
+
 def _check_finite(field: str, value: float) -> None:
     _check(
         isinstance(value, (int, float)) and math.isfinite(value),

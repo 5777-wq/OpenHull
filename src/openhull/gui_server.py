@@ -137,7 +137,7 @@ def _span(spec: str, name: str) -> tuple[float, float]:
 
 def _heeled_buoyancy(
     table, draft_mid_m: float, trim_deg: float, heel_deg: float,
-    x_mid_m: float,
+    x_mid_m: float, rings=None,
 ) -> dict:
     """Heeled buoyancy from the Stage 3.1 B2 section machinery.
 
@@ -155,7 +155,8 @@ def _heeled_buoyancy(
             "domain; past 80 deg the deck closure stops being the "
             "declared approximation.")
     lpp = float(table.stations[-1])
-    rings = _refined_rings(table, float(np.max(table.waterlines)))
+    if rings is None:
+        rings = _refined_rings(table, float(np.max(table.waterlines)))
     xs = np.asarray(table.stations, dtype=float)
     volume, xb, yb, zb = _buoyancy_heel_trim(
         rings, xs, x_mid_m, float(draft_mid_m), float(trim_deg),
@@ -239,6 +240,8 @@ class GuiServer:
         # key: (hull_id, sha256(table arrays), nu, nv) -> (mesh, verts, faces)
         # deterministic per hull geometry: avoids refitting/remeshing on every
         # slider move without risking stale geometry if the ledger changes
+        self._ws_cache: tuple[str, Workspace] | None = None
+        self._rings_cache: dict[tuple, list] = {}
         self._mesh_cache: dict[tuple, tuple] = {}
         self._groups_cache: dict[tuple, dict[str, list[int]]] = {}
         self._lines_cache: dict[tuple, dict] = {}
@@ -254,6 +257,31 @@ class GuiServer:
         self.httpd = ThreadingHTTPServer((host, port), Handler)
         self.httpd.daemon_threads = True
         self.port = int(self.httpd.server_address[1])
+
+    def workspace_obj(self) -> Workspace:
+        """Return cached Workspace when the ledger file signature is unchanged."""
+        sig = self._file_sig(self.workspace)
+        with self._cache_lock:
+            if self._ws_cache is not None and self._ws_cache[0] == sig:
+                return self._ws_cache[1]
+        ws = _load_workspace(self.workspace)
+        with self._cache_lock:
+            self._ws_cache = (sig, ws)
+        return ws
+
+    def hull_rings(self, hull_id: str, table) -> list:
+        """Return cached refined B2 section rings for ``(hull_id, table)``."""
+        sig = self._table_sig(table)
+        top_wl = float(np.max(table.waterlines))
+        key = (hull_id, sig, top_wl)
+        with self._cache_lock:
+            cached = self._rings_cache.get(key)
+        if cached is not None:
+            return cached
+        rings = _refined_rings(table, top_wl)
+        with self._cache_lock:
+            self._rings_cache[key] = rings
+        return rings
 
     def hull_bundle(self, hull_id: str, table) -> tuple:
         """Return cached (mesh, verts, faces) for ``table``, building once."""
@@ -493,7 +521,7 @@ class _GuiHandler(BaseHTTPRequestHandler):
     # ------------------------------------------------------------- API
 
     def _api_hulls(self) -> None:
-        ws = _load_workspace(self.server_ref.workspace)
+        ws = self.server_ref.workspace_obj()
         self._send_json({"ok": True, "hull_ids": list(ws.hull_ids()),
                          "workspace": self.server_ref.workspace,
                          "mode_note": ("empty ledger: register a hull "
@@ -524,7 +552,7 @@ class _GuiHandler(BaseHTTPRequestHandler):
 
     def _api_hull(self, rest: str) -> None:
         hull_id, action = self._hull_parts(rest)
-        ws = _load_workspace(self.server_ref.workspace)
+        ws = self.server_ref.workspace_obj()
         snapshot = ws.hull(hull_id)      # unknown handle: §6 refusal
         if action == "":
             doc = {"ok": True, "snapshot": snapshot.to_dict()}
@@ -577,8 +605,9 @@ class _GuiHandler(BaseHTTPRequestHandler):
                 buoy_doc = buoy.to_dict()
                 buoy_doc["source"] = "two_path_attitude_chain"
             else:
+                rings = self.server_ref.hull_rings(hull_id, table)
                 buoy_doc = _heeled_buoyancy(table, draft, trim, heel,
-                                            x_mid)
+                                            x_mid, rings=rings)
             doc = {"ok": True,
                    "attitude": {**att.to_dict(), "heel_deg": heel},
                    "buoyancy": buoy_doc,

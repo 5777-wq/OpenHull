@@ -47,7 +47,7 @@ from .seakeeping import (
     GRAVITY_M_S2,
     roll_period_regulation,
 )
-from .spec import SpecValidationError
+from .spec import require as _require
 
 __all__ = [
     "CapytaineUnavailable",
@@ -88,12 +88,6 @@ def require_capytaine():
         ) from error
     cpt.set_logging("ERROR")
     return cpt
-
-
-def _require(condition: bool, field: str, value: Any, constraint: str,
-             reason: str) -> None:
-    if not condition:
-        raise SpecValidationError(field, value, constraint, reason)
 
 
 def build_hull_body(table, draft: float, deck_z: float | None = None):

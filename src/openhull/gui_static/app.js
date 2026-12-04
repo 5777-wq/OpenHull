@@ -22,6 +22,9 @@ const state = {
   heel: 0,
   waterMesh: null,
   waterFrame: null,
+  waterTexture: null,
+  waterBounds: null,
+  waterBoundsKey: "",
   hullGroup: null,
   outerMeshes: [],
   innerMeshes: [],
@@ -70,6 +73,7 @@ const linesCam = {
   hoverX: null,
   hoverY: null,
   boxes: [],
+  layout: null,
 };
 
 /* ------------------------------------------------------------------ */
@@ -553,6 +557,8 @@ function showHull(meshDoc, snapshot) {
   state.deckCapMesh = null;
   state.dockShadowPlane = null;
   state.lines3dGroup = null;
+  state.waterBounds = null;
+  state.waterBoundsKey = "";
 
   const { vertices, faces, face_groups: fg } = meshDoc;
   const posAttr = new THREE.Float32BufferAttribute(vertices.flatMap((v) => v), 3);
@@ -925,12 +931,46 @@ function showLines3d(groups) {
   scene3d.add(group);
 }
 
+function getWaterTexture() {
+  if (state.waterTexture) return state.waterTexture;
+  // Radial falloff water: brighter near the hull, fading out to the dark
+  // horizon, with a faint COOL CAST so the plane reads as water rather
+  // than as another grey panel.  The cast is deliberately very slight -
+  // the owner's UI verdict is monochrome, so this is a hint of cold
+  // water, not a blue.
+  const wTexCanvas = document.createElement("canvas");
+  wTexCanvas.width = wTexCanvas.height = 512;
+  const wCtx = wTexCanvas.getContext("2d");
+  const wGrad = wCtx.createRadialGradient(256, 256, 30, 256, 256, 310);
+  wGrad.addColorStop(0.0, "rgba(198,206,210,0.85)");
+  wGrad.addColorStop(0.55, "rgba(128,140,146,0.70)");
+  wGrad.addColorStop(1.0, "rgba(62,70,74,0.40)");
+  wCtx.fillStyle = wGrad; wCtx.fillRect(0, 0, 512, 512);
+  state.waterTexture = new THREE.CanvasTexture(wTexCanvas);
+  return state.waterTexture;
+}
+
+function getMeshWaterBounds(mesh) {
+  let lo = Infinity, hi = -Infinity, ylo = Infinity, yhi = -Infinity;
+  for (const v of mesh.vertices) {
+    if (v[0] < lo) lo = v[0];
+    if (v[0] > hi) hi = v[0];
+    if (v[1] < ylo) ylo = v[1];
+    if (v[1] > yhi) yhi = v[1];
+  }
+  const w = Math.max((hi - lo) * 1.14, 10);
+  const b = Math.max((yhi - ylo) * 2.1, w * 0.34);
+  return { cx: (lo + hi) / 2, w, b };
+}
+
 function showWater(draftM, trimDeg, heelDeg) {
-  disposeObject(state.waterMesh);
-  disposeObject(state.waterFrame);
-  state.waterMesh = null;
-  state.waterFrame = null;
-  if (!state.mesh) return;
+  if (!state.mesh) {
+    disposeObject(state.waterMesh);
+    disposeObject(state.waterFrame);
+    state.waterMesh = null;
+    state.waterFrame = null;
+    return;
+  }
 
   // the two-tone hull paint follows the LIVE waterline
   state.paintWaterZ = draftM;
@@ -940,51 +980,45 @@ function showWater(draftM, trimDeg, heelDeg) {
     }
   }
 
-  const xs = state.mesh.vertices.map((v) => v[0]);
-  const ys = state.mesh.vertices.map((v) => v[1]);
-  const lo = Math.min(...xs), hi = Math.max(...xs);
-  const ylo = Math.min(...ys), yhi = Math.max(...ys);
-  const w = Math.max((hi - lo) * 1.14, 10);
-  const b = Math.max((yhi - ylo) * 2.1, w * 0.34);
+  const key = `${state.hullId}:${state.mesh.vertices.length}`;
+  if (!state.waterBounds || state.waterBoundsKey !== key) {
+    state.waterBounds = getMeshWaterBounds(state.mesh);
+    state.waterBoundsKey = key;
+    disposeObject(state.waterMesh);
+    disposeObject(state.waterFrame);
+    state.waterMesh = null;
+    state.waterFrame = null;
+  }
+  const { cx, w, b } = state.waterBounds;
 
-  const planeGeom = new THREE.PlaneGeometry(w, b);
-  // Radial falloff water: brighter near the hull, fading out to the dark
-  // horizon, with a faint COOL CAST so the plane reads as water rather
-  // than as another grey panel.  The previous version's comment said
-  // "teal" but the gradient stops were pure grey (205/140/70 with r=g=b),
-  // so the sea rendered as a neutral slab and, measured against the hull,
-  // was indistinguishable from it by colour.  The cast is deliberately
-  // very slight - the owner's UI verdict is monochrome, so this is a hint
-  // of cold water, not a blue.
-  const wTexCanvas = document.createElement("canvas");
-  wTexCanvas.width = wTexCanvas.height = 512;
-  const wCtx = wTexCanvas.getContext("2d");
-  const wGrad = wCtx.createRadialGradient(256, 256, 30, 256, 256, 310);
-  wGrad.addColorStop(0.0, "rgba(198,206,210,0.85)");
-  wGrad.addColorStop(0.55, "rgba(128,140,146,0.70)");
-  wGrad.addColorStop(1.0, "rgba(62,70,74,0.40)");
-  wCtx.fillStyle = wGrad; wCtx.fillRect(0, 0, 512, 512);
-  const plane = new THREE.Mesh(
-    planeGeom,
-    new THREE.MeshBasicMaterial({
-      map: new THREE.CanvasTexture(wTexCanvas),
-      transparent: true,
-      opacity: 0.42,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    })
-  );
-  plane.renderOrder = 4;
+  if (!state.waterMesh) {
+    const planeGeom = new THREE.PlaneGeometry(w, b);
+    const plane = new THREE.Mesh(
+      planeGeom,
+      new THREE.MeshBasicMaterial({
+        map: getWaterTexture(),
+        transparent: true,
+        opacity: 0.42,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    plane.renderOrder = 4;
 
-  const edgeGeom = new THREE.EdgesGeometry(planeGeom);
-  const frame = new THREE.LineSegments(
-    edgeGeom,
-    new THREE.LineBasicMaterial({
-      color: 0xd0d0d0,
-      transparent: true,
-      opacity: 0.5,
-    })
-  );
+    const edgeGeom = new THREE.EdgesGeometry(planeGeom);
+    const frame = new THREE.LineSegments(
+      edgeGeom,
+      new THREE.LineBasicMaterial({
+        color: 0xd0d0d0,
+        transparent: true,
+        opacity: 0.5,
+      })
+    );
+    state.waterMesh = plane;
+    state.waterFrame = frame;
+    scene3d.add(plane);
+    scene3d.add(frame);
+  }
 
   // Tilt the waterplane by trim ONLY (heel is carried by the HULL
   // rigid-body rotation, below): a real sea surface stays level, the
@@ -995,16 +1029,10 @@ function showWater(draftM, trimDeg, heelDeg) {
     new THREE.Vector3(0, 0, 1),
     new THREE.Vector3(-tt, 0, 1).normalize()
   );
-  const pos = new THREE.Vector3((lo + hi) / 2, 0, draftM);
-  plane.quaternion.copy(quat);
-  plane.position.copy(pos);
-  frame.quaternion.copy(quat);
-  frame.position.copy(pos);
-
-  state.waterMesh = plane;
-  state.waterFrame = frame;
-  scene3d.add(plane);
-  scene3d.add(frame);
+  state.waterMesh.quaternion.copy(quat);
+  state.waterMesh.position.set(cx, 0, draftM);
+  state.waterFrame.quaternion.copy(quat);
+  state.waterFrame.position.set(cx, 0, draftM);
 
   // HEEL: the SEA stays level (above), the SHIP heels into it.  A
   // rigid-body rotation about the ship's longitudinal axis (three.x)
@@ -1061,6 +1089,8 @@ function disposeHullStage() {
   state.lines3dGroup = null;
   state.stageGrid = null;
   state.dockShadowPlane = null;
+  state.waterBounds = null;
+  state.waterBoundsKey = "";
   state.waterMesh = null;
   state.waterFrame = null;
 }
@@ -1405,8 +1435,7 @@ function drawLines(groups, snapshot) {
   const halfScale = Math.min(rIw / L, Math.max(20, botH - padTop - padBot) / (halfB || 1));
   const sharedLongScale = Math.min(sheerScale, halfScale);
 
-  const activeDraft = state.draft ?? T;
-  const tSlope = Math.tan(((state.trim || 0) * Math.PI) / 180);
+  linesCam.layout = { cssW, cssH, dpr, L, halfB, T };
   linesCam.boxes = [];
 
   views.forEach((view) => {
@@ -1505,17 +1534,6 @@ function drawLines(groups, snapshot) {
             : (p) => p[1];
         strokePolyline(ctx, curve.points, sx, sy, clampY, (p) => p[2]);
       });
-
-      // Live draft indicator across body plan
-      const wy = sy(activeDraft);
-      ctx.strokeStyle = "#f0f0f0";
-      ctx.lineWidth = 1.25;
-      ctx.setLineDash([5, 4]);
-      ctx.beginPath();
-      ctx.moveTo(sx(-halfB), wy);
-      ctx.lineTo(sx(halfB), wy);
-      ctx.stroke();
-      ctx.setLineDash([]);
     } else if (view.id === "sheer") {
       // Station grid verticals aligned to hull length
       ctx.strokeStyle = "rgba(96, 165, 250, 0.18)";
@@ -1550,18 +1568,6 @@ function drawLines(groups, snapshot) {
         if (curveMeanY(curve) < -0.05) return; // starboard/port coincide in (x, z)
         strokePolyline(ctx, curve.points, sx, sy, (p) => p[0], (p) => p[2]);
       });
-
-      // Live tilted waterplane line
-      const zAft = activeDraft + tSlope * (0 - L / 2);
-      const zFwd = activeDraft + tSlope * (L - L / 2);
-      ctx.strokeStyle = "#f0f0f0";
-      ctx.lineWidth = 1.3;
-      ctx.setLineDash([5, 4]);
-      ctx.beginPath();
-      ctx.moveTo(sx(0), sy(zAft));
-      ctx.lineTo(sx(L), sy(zFwd));
-      ctx.stroke();
-      ctx.setLineDash([]);
     } else if (view.id === "half") {
       // Station verticals aligned pixel-for-pixel with Sheer above
       stationXs.forEach((stx) => {
@@ -1612,7 +1618,71 @@ function drawLines(groups, snapshot) {
       });
     }
 
-    // Hover crosshair inside active view
+    ctx.restore();
+
+    // Crisp un-clipped view labels at top corners (zoom indicator per-view)
+    ctx.fillStyle = "rgba(10, 10, 10, 0.88)";
+    ctx.fillRect(bx + 1, by + 1, bw - 2, 21);
+    ctx.font = '500 11.5px "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
+    ctx.fillStyle = "#cbd5e1";
+    ctx.fillText(view.name, bx + 10, by + 16);
+    ctx.font = '11px "Segoe UI", "Microsoft YaHei", sans-serif';
+    ctx.fillStyle = "#7f8da6";
+    const metaText = vc.zoom > 1.04 ? `${view.meta} · ${vc.zoom.toFixed(1)}×` : view.meta;
+    const metaW = ctx.measureText(metaText).width;
+    ctx.fillText(metaText, bx + bw - metaW - 10, by + 16);
+  });
+
+  drawLinesOverlay();
+}
+
+function drawLinesOverlay() {
+  const overlay = $("linesOverlayCanvas");
+  const lay = linesCam.layout;
+  if (!overlay || !lay || !linesCam.boxes.length) return;
+  const targetW = Math.round(lay.cssW * lay.dpr);
+  const targetH = Math.round(lay.cssH * lay.dpr);
+  if (overlay.width !== targetW || overlay.height !== targetH) {
+    overlay.width = targetW;
+    overlay.height = targetH;
+  }
+  const ctx = overlay.getContext("2d");
+  ctx.setTransform(lay.dpr, 0, 0, lay.dpr, 0, 0);
+  ctx.clearRect(0, 0, lay.cssW, lay.cssH);
+
+  const activeDraft = state.draft ?? lay.T;
+  const tSlope = Math.tan(((state.trim || 0) * Math.PI) / 180);
+
+  for (const box of linesCam.boxes) {
+    const { view, sx, sy, bx, by, bw, bh } = box;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(bx + 1, by + 22, bw - 2, bh - 23);
+    ctx.clip();
+
+    if (view.id === "body") {
+      const wy = sy(activeDraft);
+      ctx.strokeStyle = "#f0f0f0";
+      ctx.lineWidth = 1.25;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.moveTo(sx(-lay.halfB), wy);
+      ctx.lineTo(sx(lay.halfB), wy);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    } else if (view.id === "sheer") {
+      const zAft = activeDraft + tSlope * (0 - lay.L / 2);
+      const zFwd = activeDraft + tSlope * (lay.L - lay.L / 2);
+      ctx.strokeStyle = "#f0f0f0";
+      ctx.lineWidth = 1.3;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.moveTo(sx(0), sy(zAft));
+      ctx.lineTo(sx(lay.L), sy(zFwd));
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
     if (
       linesCam.hoverX !== null &&
       linesCam.hoverX >= bx &&
@@ -1631,21 +1701,8 @@ function drawLines(groups, snapshot) {
       ctx.stroke();
       ctx.setLineDash([]);
     }
-
     ctx.restore();
-
-    // Crisp un-clipped view labels at top corners (zoom indicator per-view)
-    ctx.fillStyle = "rgba(10, 10, 10, 0.88)";
-    ctx.fillRect(bx + 1, by + 1, bw - 2, 21);
-    ctx.font = '500 11.5px "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
-    ctx.fillStyle = "#cbd5e1";
-    ctx.fillText(view.name, bx + 10, by + 16);
-    ctx.font = '11px "Segoe UI", "Microsoft YaHei", sans-serif';
-    ctx.fillStyle = "#7f8da6";
-    const metaText = vc.zoom > 1.04 ? `${view.meta} · ${vc.zoom.toFixed(1)}×` : view.meta;
-    const metaW = ctx.measureText(metaText).width;
-    ctx.fillText(metaText, bx + bw - metaW - 10, by + 16);
-  });
+  }
 }
 
 function hitLineBox(px, py) {
@@ -1758,16 +1815,12 @@ function initLinesInteraction() {
       linesCam.hoverX = px;
       linesCam.hoverY = py;
       updateLinesProbe(px, py);
-      if (state.linesGroups && state.snapshot) {
-        drawLines(state.linesGroups, state.snapshot);
-      }
+      drawLinesOverlay();
     } else if (linesCam.hoverX !== null) {
       linesCam.hoverX = null;
       linesCam.hoverY = null;
       updateLinesProbe(null, null);
-      if (state.linesGroups && state.snapshot) {
-        drawLines(state.linesGroups, state.snapshot);
-      }
+      drawLinesOverlay();
     }
   });
 
@@ -1917,7 +1970,7 @@ async function refreshHull() {
   await Promise.allSettled([refreshHydro(), refreshLines()]);
 }
 
-async function refreshHydro() {
+async function refreshHydro(withTrim = true) {
   if (!state.hullId) return;
   if (state.hydroCtrl) state.hydroCtrl.abort();
   const ctrl = new AbortController();
@@ -1934,7 +1987,7 @@ async function refreshHydro() {
     updateHudAttitude();
     renderHydro(doc);
     renderTeaching(doc, "正浮静水力");
-    await refreshTrim();
+    if (withTrim) await refreshTrim();
   } catch (err) {
     if (err.name !== "AbortError" && !err.isRefusal) throw err;
   }
@@ -1971,7 +2024,7 @@ async function refreshTrim() {
     renderTrim(doc);
     renderTeaching(doc, "带纵倾 / 横倾浮态");
     showWater(draft, trim, heel);
-    if (state.linesGroups) drawLines(state.linesGroups, state.snapshot);
+    drawLinesOverlay();
   } catch (err) {
     if (err.name !== "AbortError" && !err.isRefusal) throw err;
   }
@@ -2213,17 +2266,18 @@ function scheduleDraft() {
   state.draft = draft;
   updateHudAttitude();
   showWater(draft, state.trim, state.heel);
-  if (state.linesGroups && state.snapshot) drawLines(state.linesGroups, state.snapshot);
+  drawLinesOverlay();
   clearTimeout(state.draftTimer);
-  state.draftTimer = setTimeout(() => refreshHydro(), 80);
+  state.draftTimer = setTimeout(() => {
+    Promise.allSettled([refreshHydro(false), refreshTrim()]);
+  }, 90);
 }
 
-function scheduleTrim() {
+function scheduleAttitude(sliderId, timerKey) {
   if (!state.hullId || !state.snapshot || state.modelId) return;
-  const slider = $("trimSlider");
-  syncRangeTrack(slider);
+  syncRangeTrack($(sliderId));
   const draft = Number($("draftSlider").value) / 1000;
-  const trim = Number(slider.value) / 10;
+  const trim = Number($("trimSlider").value) / 10;
   const heel = Number($("heelSlider").value) / 10;
   $("trimLabel").textContent = fmtTrim(trim)
     + (Math.abs(heel) > 1e-9 ? ` / ${heel > 0 ? "+" : ""}${heel.toFixed(1)}°` : "");
@@ -2231,27 +2285,13 @@ function scheduleTrim() {
   state.heel = heel;
   updateHudAttitude();
   showWater(draft, trim, heel);
-  if (state.linesGroups) drawLines(state.linesGroups, state.snapshot);
-  clearTimeout(state.trimTimer);
-  state.trimTimer = setTimeout(() => refreshTrim(), 80);
+  drawLinesOverlay();
+  clearTimeout(state[timerKey]);
+  state[timerKey] = setTimeout(() => refreshTrim(), 90);
 }
 
-function scheduleHeel() {
-  if (!state.hullId || !state.snapshot || state.modelId) return;
-  const slider = $("heelSlider");
-  syncRangeTrack(slider);
-  const draft = Number($("draftSlider").value) / 1000;
-  const trim = Number($("trimSlider").value) / 10;
-  const heel = Number(slider.value) / 10;
-  $("trimLabel").textContent = fmtTrim(trim)
-    + (Math.abs(heel) > 1e-9 ? ` / ${heel > 0 ? "+" : ""}${heel.toFixed(1)}°` : "");
-  state.heel = heel;
-  updateHudAttitude();
-  showWater(draft, trim, heel);
-  if (state.linesGroups) drawLines(state.linesGroups, state.snapshot);
-  clearTimeout(state.heelTimer);
-  state.heelTimer = setTimeout(() => refreshTrim(), 80);
-}
+const scheduleTrim = () => scheduleAttitude("trimSlider", "trimTimer");
+const scheduleHeel = () => scheduleAttitude("heelSlider", "heelTimer");
 
 async function init() {
   init3d();

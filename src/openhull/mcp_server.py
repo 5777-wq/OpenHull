@@ -89,15 +89,13 @@ _INSTALL_HINT_SEAKEEPING = (
 
 def _cli_version() -> str:
     """Return the ``openhull --version`` banner, or an error string."""
+    from . import cli
+
     try:
-        proc = subprocess.run(
-            [sys.executable, "-X", "utf8", "-m", "openhull.cli", "--version"],
-            capture_output=True, text=True, encoding="utf-8",
-            errors="replace", timeout=30, stdin=subprocess.DEVNULL,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+        code, stdout, _stderr = cli.run_captured(["--version"])
+    except Exception as exc:  # pragma: no cover - defensive fallback
         return f"unreachable: {exc}"
-    return proc.stdout.strip() if proc.returncode == 0 else f"exit {proc.returncode}"
+    return stdout.strip() if code == 0 else f"exit {code}"
 
 
 def tool_version() -> str:
@@ -137,18 +135,8 @@ def tool_version() -> str:
     return json.dumps(payload, ensure_ascii=False, indent=2)
 
 
-def _run_cli(args: list[str], cwd: Path, timeout_s: int) -> dict:
-    """Run ``python -m openhull.cli <args>`` and capture the streams.
-
-    Returns ``{ok, exit_code, stdout, stderr, command, error}``.  The
-    child is forced to UTF-8 (the GBK-console silent-failure lesson)
-    and never shares this process' state.  ``stdin=DEVNULL`` is
-    mandatory, not hygiene: this process' stdin is the MCP transport
-    pipe, and a child that inherits it deadlocks on Windows (verified
-    by a minimal-repro variant matrix — DEVNULL is the single
-    unlocking variable).  The CLI never reads stdin, so detaching it
-    costs nothing.
-    """
+def _run_cli_subprocess(args: list[str], cwd: Path, timeout_s: int) -> dict:
+    """Subprocess fallback (used for compiled BEM solvers like capytaine)."""
     cmd = [sys.executable, "-X", "utf8", "-m", "openhull.cli", *args]
     env = dict(os.environ)
     env["PYTHONIOENCODING"] = "utf-8"
@@ -177,6 +165,41 @@ def _run_cli(args: list[str], cwd: Path, timeout_s: int) -> dict:
         stdout=proc.stdout, stderr=proc.stderr,
     )
     return base
+
+
+def _run_cli(args: list[str], cwd: Path, timeout_s: int) -> dict:
+    """Run ``openhull.cli <args>`` and capture the streams cleanly.
+
+    Returns ``{ok, exit_code, stdout, stderr, command, error}``.
+    Pure-Python / NumPy commands run in-process with ContextVar stream and
+    cwd isolation so repeated MCP calls pay zero subprocess/import overhead
+    while never touching the host stdio transport pipe.  ``rao`` delegates
+    to a child process (with ``stdin=DEVNULL``) to isolate compiled C/Fortran
+    extensions (capytaine) from native fd 1.
+    """
+    if args and args[0] == "rao":
+        return _run_cli_subprocess(args, cwd, timeout_s)
+    from . import cli
+
+    code, stdout, stderr = cli.run_captured(args, cwd=cwd)
+    return {
+        "ok": code == 0,
+        "exit_code": code,
+        "stdout": stdout,
+        "stderr": stderr,
+        "command": args,
+        "error": None,
+    }
+
+
+def _with_ephemeral_note(
+    payload: str,
+    suffix: str = " (ephemeral ledger: pass `workspace` to persist hull_id handles)",
+) -> str:
+    doc = json.loads(payload)
+    doc["workspace_ephemeral"] = True
+    doc["note"] = str(doc.get("note") or "") + suffix
+    return json.dumps(doc, ensure_ascii=False, indent=2)
 
 
 def _payload(run: dict, artifacts: dict[str, Path] | None = None,
@@ -454,12 +477,7 @@ def tool_hull_register(
         run = _run_cli(argv, cwd=Path(tmp), timeout_s=timeout_s)
     payload = _payload(run)
     if not workspace:
-        doc = json.loads(payload)
-        doc["workspace_ephemeral"] = True
-        doc.setdefault("note", "")
-        doc["note"] = str(doc["note"]) + " (ephemeral ledger: pass "
-        doc["note"] += "`workspace` to persist hull_id handles)"
-        payload = json.dumps(doc, ensure_ascii=False, indent=2)
+        payload = _with_ephemeral_note(payload)
     return payload
 
 
@@ -586,12 +604,7 @@ def tool_hull_template(
         run = _run_cli(argv, cwd=Path(tmp), timeout_s=timeout_s)
     payload = _payload(run)
     if not workspace:
-        doc = json.loads(payload)
-        doc["workspace_ephemeral"] = True
-        doc.setdefault("note", "")
-        doc["note"] = str(doc["note"]) + " (ephemeral ledger: pass "
-        doc["note"] += "`workspace` to persist hull_id handles)"
-        payload = json.dumps(doc, ensure_ascii=False, indent=2)
+        payload = _with_ephemeral_note(payload)
     return payload
 
 
@@ -631,13 +644,11 @@ def tool_hull_model(
     if register and not workspace:
         # the registry handle just written dies with the temp ledger's
         # sibling unless the caller pins the workspace path
-        doc = json.loads(payload)
-        doc["workspace_ephemeral"] = True
-        doc.setdefault("note", "")
-        doc["note"] = str(doc.get("note") or "") + \
-            " (ephemeral ledger: pass `workspace` to keep the model " \
-            "handle the GUI renders)"
-        payload = json.dumps(doc, ensure_ascii=False, indent=2)
+        payload = _with_ephemeral_note(
+            payload,
+            " (ephemeral ledger: pass `workspace` to keep the model "
+            "handle the GUI renders)",
+        )
     return payload
 
 
@@ -680,12 +691,7 @@ def tool_hull_ffd(
         run = _run_cli(argv, cwd=Path(tmp), timeout_s=timeout_s)
     payload = _payload(run)
     if not workspace:
-        doc = json.loads(payload)
-        doc["workspace_ephemeral"] = True
-        doc.setdefault("note", "")
-        doc["note"] = str(doc["note"]) + " (ephemeral ledger: pass "
-        doc["note"] += "`workspace` to persist hull_id handles)"
-        payload = json.dumps(doc, ensure_ascii=False, indent=2)
+        payload = _with_ephemeral_note(payload)
     return payload
 
 

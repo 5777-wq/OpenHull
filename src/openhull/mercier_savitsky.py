@@ -80,7 +80,7 @@ from typing import Any
 
 import numpy as np
 
-from .spec import SpecValidationError, within_band
+from .spec import require as _require, within_band
 
 __all__ = [
     "MERCIER_SAVITSKY_FROUDE_BAND",
@@ -215,12 +215,6 @@ class MercierSavitskyResult:
             "method": self.method,
             "declaration": dict(self.declaration),
         }
-
-
-def _require(cond: bool, field_name: str, value, constraint: str,
-             reason: str) -> None:
-    if not cond:
-        raise SpecValidationError(field_name, value, constraint, reason)
 
 
 def _interp_coefficients(fr: float) -> MercierSavitskyCoefficients:

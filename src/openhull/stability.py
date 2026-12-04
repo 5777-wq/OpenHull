@@ -618,18 +618,20 @@ def _section_polygon(
     return ring
 
 
-def _clip_below_line(
-    ring: list[tuple[float, float]], z_i: float, tan_phi: float,
+def clip_halfplane_2d(
+    ring: list[tuple[float, float]],
+    ay: float,
+    az: float,
+    c: float,
 ) -> list[tuple[float, float]]:
-    """Sutherland-Hodgman clip against z - tan(phi)*y - z_i <= 0 (the
-    immersed half-plane of the heeled waterline)."""
+    """Sutherland-Hodgman clip of a closed (y, z) ring to ``ay*y + az*z + c <= 0``."""
     out: list[tuple[float, float]] = []
     n = len(ring)
     for k in range(n):
         py, pz = ring[k]
         qy, qz = ring[(k + 1) % n]
-        fp = pz - tan_phi * py - z_i
-        fq = qz - tan_phi * qy - z_i
+        fp = ay * py + az * pz + c
+        fq = ay * qy + az * qz + c
         if fp <= 0.0:
             out.append((py, pz))
             if fq > 0.0:
@@ -639,6 +641,14 @@ def _clip_below_line(
             r = fp / (fp - fq)
             out.append((py + (qy - py) * r, pz + (qz - pz) * r))
     return out
+
+
+def _clip_below_line(
+    ring: list[tuple[float, float]], z_i: float, tan_phi: float,
+) -> list[tuple[float, float]]:
+    """Sutherland-Hodgman clip against z - tan(phi)*y - z_i <= 0 (the
+    immersed half-plane of the heeled waterline)."""
+    return clip_halfplane_2d(ring, -tan_phi, 1.0, -z_i)
 
 
 def _area_centroid(

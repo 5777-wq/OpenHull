@@ -38,7 +38,7 @@ import math
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from .spec import SpecValidationError
+from .spec import require as _require
 
 __all__ = [
     "wave_length_from_period",
@@ -115,12 +115,6 @@ _CITATION_HEAVE = (
     "Ship Theory vol. 2, Eq.(4-62) restored via Eqs.(4-59)/(4-60), p.428"
 )
 _CITATION_RESONANCE = "Ship Theory vol. 2, Eq.(3-29) and band 0.7<Lambda<1.3, p.383"
-
-
-def _require(condition: bool, field: str, value: Any, constraint: str,
-             reason: str) -> None:
-    if not condition:
-        raise SpecValidationError(field, value, constraint, reason)
 
 
 def wave_length_from_period(period_s: float) -> float:

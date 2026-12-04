@@ -29,75 +29,87 @@ that really exist.
 from __future__ import annotations
 
 import argparse
+import contextvars
 import csv
 import difflib
 import io
 import json
 import math
 import sys
+from importlib import import_module
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-import yaml
+from .spec import ShipSpec, SpecValidationError, knots_to_ms, within_band
 
-from .freeboard import minimum_freeboard
-from .geometry import (
-    OffsetsTable,
-    PARENT_HULL_ALGORITHMS,
-    ParentHullSpec,
-    jbc_parent_offsets,  # noqa: F401  (1.x fitted parent, kept for the
-    #   validation tests; the run chain builds hulls via the registry)
-    load_offsets_csv,
-    load_parent_offsets,
-    parent_hull_defaults_applied,
-)
-from .hydrostatics import (hydrostatic_draft_rows, hydrostatics_at,
-                           hydrostatics_table)
-from .attitude import (
-    Attitude,
-    buoyancy_at_attitude,
-    waterline_at_attitude,
-    waterplane_properties,
-)
-from .iges import save_skin_iges
-from .intersections import (
-    curves_for_drawing,
-    cut_all,
-    parse_plane_spec,
-    skin_mesh,
-)
-from .drawing import save_lines_plan_dxf, save_plate_dxf
-from .hull_import import load_offsets_grid_csv
-from .hull_templates import build_template
-from .surface import fit_offsets_surface, raw_offsets_for_drawing
-from .teaching import TEACHING_NOTES
-from .workspace import Workspace
-from .optimize import (
-    ScanConfig,
-    SweepGrid,
-    design_space_scan,
-    pareto_front,
-    write_tradeoff_chart,
-)
-from .linesplan import parent_to_taskbook
-from .main_dimensions import (B_OVER_T_BAND, FN_BAND, GRAVITY,
-                              L_OVER_B_BAND, L_OVER_DEPTH_BAND,
-                              required_b_over_t_at_draft)
-from .propeller import (
-    SIGMA_VERIFIED_BAND,
-    b_series_open_water,
-    check_cavitation,
-    design_propeller_with_diameter_retry,
-)
-from .seakeeping import estimate_seakeeping, kwon_speed_loss_percent
-from .resistance import (AYRE_V_SQRT_L_MAX, AYRE_V_SQRT_L_MIN,
-                         C0_FAMILY_BAND, RESISTANCE_ALGORITHMS,
-                         admiralty_corridor, chain_effective_power)
-from .spec import (knots_to_ms, within_band, ShipSpec,
-                   SpecValidationError)
-from .stability import gz_curve, intact_stability_criteria, weather_criterion
-from .weight_balance import (solve_weight_balance,
-                             solve_weight_balance_for_draft)
+if TYPE_CHECKING:
+    from .geometry import ParentHullSpec
+
+_STDOUT_VAR: contextvars.ContextVar[io.TextIOBase | None] = contextvars.ContextVar(
+    "_openhull_cli_stdout", default=None)
+_STDERR_VAR: contextvars.ContextVar[io.TextIOBase | None] = contextvars.ContextVar(
+    "_openhull_cli_stderr", default=None)
+_CWD_VAR: contextvars.ContextVar[Path | None] = contextvars.ContextVar(
+    "_openhull_cli_cwd", default=None)
+
+
+def _out_stream():
+    return _STDOUT_VAR.get() or sys.stdout
+
+
+def _err_stream():
+    return _STDERR_VAR.get() or sys.stderr
+
+
+def _pout(*args, sep: str = " ", end: str = "\n", flush: bool = False) -> None:
+    print(*args, sep=sep, end=end, file=_out_stream(), flush=flush)
+
+
+def _perr(*args, sep: str = " ", end: str = "\n", flush: bool = False) -> None:
+    print(*args, sep=sep, end=end, file=_err_stream(), flush=flush)
+
+
+def _emit_json(doc: object, *, indent: int = 2) -> None:
+    _pout(json.dumps(doc, ensure_ascii=False, indent=indent))
+
+
+def _path(raw: str | Path) -> Path:
+    path = Path(raw)
+    cwd = _CWD_VAR.get()
+    if cwd is not None and not path.is_absolute():
+        return cwd / path
+    return path
+
+
+class _CliParser(argparse.ArgumentParser):
+    """Route --version / --help / usage errors through active ContextVar streams."""
+
+    def _print_message(self, message, file=None):
+        if not message:
+            return
+        if file is None or file is sys.stderr:
+            target = _err_stream()
+        elif file is sys.stdout:
+            target = _out_stream()
+        else:
+            target = file
+        target.write(message)
+
+
+_LAZY_EXPORTS: dict[str, tuple[str, str]] = {
+    "write_tradeoff_chart": ("optimize", "write_tradeoff_chart"),
+}
+
+
+def __getattr__(name: str):
+    spec = _LAZY_EXPORTS.get(name)
+    if spec is not None:
+        mod_name, attr = spec
+        val = getattr(import_module(f".{mod_name}", __package__), attr)
+        globals()[name] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _design_propeller_at_service(data, balance, hydro_design):
@@ -110,6 +122,19 @@ def _design_propeller_at_service(data, balance, hydro_design):
     Ayre speed-length band does not reach this ship's service speed,
     or a holtrop_mennen run above its registered Fr ceiling).
     """
+    from .propeller import (
+        SIGMA_VERIFIED_BAND,
+        b_series_open_water,
+        check_cavitation,
+        design_propeller_with_diameter_retry,
+    )
+    from .resistance import (
+        AYRE_V_SQRT_L_MAX,
+        AYRE_V_SQRT_L_MIN,
+        C0_FAMILY_BAND,
+        admiralty_corridor,
+        chain_effective_power,
+    )
     propeller_block = data.get("propeller") or {}
     if propeller_block.get("rpm") is None:
         return None
@@ -345,7 +370,7 @@ def _design_propeller_at_service(data, balance, hydro_design):
         }
     return result
 
-__all__ = ["main", "run_taskbook"]
+__all__ = ["main", "run_taskbook", "run_captured"]
 
 _HYDRO_COLUMNS = [
     ("draft", "draft_m"),
@@ -424,6 +449,7 @@ def _strict_yaml_load(text: str) -> dict:
     """yaml.safe_load plus duplicate-key refusal (round-7 OH-15): plain
     YAML lets the last value silently win, and a stale leftover line has
     already changed a design's power by double-digit percentages."""
+    import yaml
 
     class StrictLoader(yaml.SafeLoader):
         pass
@@ -530,27 +556,29 @@ def _efficiency(block: dict, key: str) -> float:
     return number
 
 
-def _load_taskbook(path) -> dict:
+def _load_yaml_mapping(
+    path: Path,
+    field: str,
+    *,
+    missing_why: str,
+    mapping_why: str,
+    utf8_hint: str = "re-save as UTF-8.",
+    yaml_hint: str = "",
+) -> dict:
+    """Read, strict-parse (duplicate-key refusal), and type-check a YAML mapping."""
+    import yaml
     if not path.exists():
-        raise SpecValidationError(
-            "taskbook", str(path), "an existing YAML file",
-            "the task book is the input contract of the whole chain; "
-            "without it there is nothing to run.",
-        )
+        raise SpecValidationError(field, str(path), "an existing YAML file", missing_why)
     if not path.is_file():
         raise SpecValidationError(
-            "taskbook", str(path), "an existing YAML file",
-            "the path exists but is a directory; give the path to the "
-            "task-book YAML file itself.")
+            field, str(path), "an existing YAML file",
+            f"the path exists but is a directory; give the path to the {field} YAML file itself.")
     try:
         text = path.read_text(encoding="utf-8")
     except UnicodeDecodeError as error:
         raise SpecValidationError(
-            "taskbook", str(path), "a UTF-8 encoded YAML file",
-            f"the file is not valid UTF-8 ({error.reason} near byte "
-            f"{error.start}); re-save the task book as UTF-8 - on "
-            "Chinese Windows do NOT save with the default ANSI/GBK "
-            "code page (VS Code: Save with Encoding > UTF-8)."
+            field, str(path), "a UTF-8 encoded YAML file",
+            f"the file is not valid UTF-8 ({error.reason} near byte {error.start}); {utf8_hint}",
         ) from error
     try:
         data = _strict_yaml_load(text)
@@ -559,18 +587,28 @@ def _load_taskbook(path) -> dict:
         where = f" at line {mark.line + 1}" if mark else ""
         problem = getattr(error, "problem", None) or str(error)
         raise SpecValidationError(
-            "taskbook", str(path), "well-formed YAML",
-            f"the file could not be parsed as YAML{where}: {problem} "
-            "- check indentation (two spaces per level, no tabs) and "
-            "that every key line ends with a colon."
+            field, str(path), "well-formed YAML",
+            f"the file could not be parsed as YAML{where}: {problem}{yaml_hint}."
         ) from error
     if not isinstance(data, dict):
         raise SpecValidationError(
-            "taskbook", str(path), "a YAML mapping",
-            "the task book must be a YAML mapping of sections "
-            f"(requirements, constraints, ...); the file parsed to "
-            f"{type(data).__name__}.",
-        )
+            field, str(path), "a YAML mapping",
+            f"{mapping_why}; the file parsed to {type(data).__name__}.")
+    return data
+
+
+def _load_taskbook(path) -> dict:
+    data = _load_yaml_mapping(
+        _path(path), "taskbook",
+        missing_why="the task book is the input contract of the whole chain; "
+                    "without it there is nothing to run.",
+        mapping_why="the task book must be a YAML mapping of sections "
+                    "(requirements, constraints, ...)",
+        utf8_hint="re-save the task book as UTF-8 - on Chinese Windows do NOT "
+                  "save with the default ANSI/GBK code page (VS Code: Save with Encoding > UTF-8).",
+        yaml_hint=" - check indentation (two spaces per level, no tabs) and "
+                  "that every key line ends with a colon",
+    )
     _reject_unknown_keys(data)
     return data
 
@@ -586,6 +624,11 @@ def _resolve_balance(data: dict, spec, declared_draft: float):
     subcommand.  optimize refuses hard mode instead (B/T is its scan
     axis - silently scanning a different ship is the one option this
     tool does not take)."""
+    from .weight_balance import (
+        solve_weight_balance,
+        solve_weight_balance_for_draft,
+    )
+
     if _draft_is_hard(data):
         return solve_weight_balance_for_draft(spec, declared_draft), True
     return solve_weight_balance(spec), False
@@ -664,6 +707,8 @@ def _parent_hull_selection(
     ``constraints.stability.gm_reference_m`` are present (KM = KG + GM,
     the NMRI reference reading); otherwise None (wall-sided base form).
     """
+    from .geometry import PARENT_HULL_ALGORITHMS, parent_hull_defaults_applied
+
     block = data.get("hull_form") or {}
     algorithm = str(block.get("parent", "series60_digitised"))
     if algorithm not in PARENT_HULL_ALGORITHMS:
@@ -701,6 +746,8 @@ def _resistance_selection(data: dict):
     rest of the suite).  Unknown ids are refused naming the registry:
     the same contract as the parent hull's `hull_form.parent` (v1.8.0).
     """
+    from .resistance import RESISTANCE_ALGORITHMS
+
     block = data.get("performance") or {}
     method = str(block.get("resistance_method", "ayre"))
     if method not in RESISTANCE_ALGORITHMS:
@@ -756,7 +803,30 @@ def run_taskbook(taskbook_path: str,
     set, writes the task 4.3 Markdown design report and the task 4.2
     layered DXF arrangement schematic.
     """
-    data = _load_taskbook(Path(taskbook_path))
+    from .freeboard import minimum_freeboard
+    from .hydrostatics import hydrostatic_draft_rows, hydrostatics_table
+    from .linesplan import parent_to_taskbook
+    from .main_dimensions import (
+        B_OVER_T_BAND,
+        GRAVITY,
+        required_b_over_t_at_draft,
+    )
+    from .seakeeping import estimate_seakeeping, kwon_speed_loss_percent
+    from .stability import gz_curve, intact_stability_criteria, weather_criterion
+    from .weight_balance import (
+        solve_weight_balance,
+        solve_weight_balance_for_draft,
+    )
+
+    data = _load_taskbook(_path(taskbook_path))
+    if hydro_curve_chart:
+        hydro_curve_chart = str(_path(hydro_curve_chart))
+    if report_path:
+        report_path = str(_path(report_path))
+    if arrangement_dxf_path:
+        arrangement_dxf_path = str(_path(arrangement_dxf_path))
+    if arrangement_chart_path:
+        arrangement_chart_path = str(_path(arrangement_chart_path))
     spec, design_draft_declared = _ship_spec_from_taskbook(data)
     parent_algorithm, parent_kwargs, parent_meta, parent_defaults = (
         _parent_hull_selection(data))
@@ -1140,62 +1210,62 @@ def run_taskbook(taskbook_path: str,
 def _print_summary(summary: dict) -> None:
     hydro = summary["hydrostatics"]
     design = hydro[-1]
-    print("=" * 64)
-    print(f"OpenHull run - {summary['taskbook_id'] or '(task book)'}")
-    print("=" * 64)
-    print(f"algorithm           : {summary['algorithm_id']}")
-    print(f"deadweight          : {summary['deadweight_t']:>12.1f} t")
-    print(f"displacement        : {summary['displacement_t']:>12.1f} t")
-    print(f"lightship           : {summary['lightship_t']:>12.1f} t")
-    print(f"balance iterations  : {summary['iterations']:>12d}")
+    _pout("=" * 64)
+    _pout(f"OpenHull run - {summary['taskbook_id'] or '(task book)'}")
+    _pout("=" * 64)
+    _pout(f"algorithm           : {summary['algorithm_id']}")
+    _pout(f"deadweight          : {summary['deadweight_t']:>12.1f} t")
+    _pout(f"displacement        : {summary['displacement_t']:>12.1f} t")
+    _pout(f"lightship           : {summary['lightship_t']:>12.1f} t")
+    _pout(f"balance iterations  : {summary['iterations']:>12d}")
     if summary["norman_coefficient"] is not None:
-        print(f"norman coefficient  : {summary['norman_coefficient']:>12.3f}")
-    print(
+        _pout(f"norman coefficient  : {summary['norman_coefficient']:>12.3f}")
+    _pout(
         f"Lpp / B / D / T     : "
         f"{summary['lpp_m']:.2f} / {summary['beam_m']:.2f} / "
         f"{summary['depth_m']:.2f} / {summary['draft_m']:.2f} m"
     )
-    print(f"deadweight ratio    : {summary['deadweight_ratio_achieved']:>12.4f}")
+    _pout(f"deadweight ratio    : {summary['deadweight_ratio_achieved']:>12.4f}")
     if summary.get("draft_is_hard"):
-        print(f"draft hard          : designed to the declared "
+        _pout(f"draft hard          : designed to the declared "
               f"{summary['draft_declared_m']:.3f} m "
               f"(B/T solved to {summary['hard_draft_b_over_t']:.4f} in "
               f"{summary['hard_draft_iterations']} balance probes)")
     if summary.get("draft_mismatch_m") is not None:
-        print(f"draft declared      : {summary['draft_declared_m']:>12.3f} m "
+        _pout(f"draft declared      : {summary['draft_declared_m']:>12.3f} m "
               f"vs balance {summary['draft_m']:.3f} m "
               f"(mismatch {summary['draft_mismatch_m']:+.3f} m; results use "
               f"the balance draft)")
         hint = summary.get("draft_mismatch_hint")
         if hint:
             lo, hi = hint["b_over_t_band"]
-            print(f"  B/T at declared   : {hint['required_b_over_t']:>12.3f} "
+            _pout(f"  B/T at declared   : {hint['required_b_over_t']:>12.3f} "
                   f"(current {hint['current_b_over_t']:.3f}; "
                   f"{'inside' if hint['within_band'] else 'OUTSIDE'} "
                   f"guard band {lo:.2f}-{hi:.2f})")
-    print("-" * 64)
-    print(f"hydrostatics at {design['draft_m']:.2f} m "
+    _pout("-" * 64)
+    _pout(f"hydrostatics at {design['draft_m']:.2f} m "
           f"({summary['hull_source']}, {summary['transform_passes']} passes):")
-    print(f"  cb achieved          {design['cb']:>10.4f} "
+    _pout(f"  cb achieved          {design['cb']:>10.4f} "
           f"(target {summary['cb_target']:.4f})")
-    print(f"  displacement volume {design['displacement_volume_m3']:>10.1f} m3")
-    print(
+    _pout(f"  displacement volume {design['displacement_volume_m3']:>10.1f} m3")
+    _pout(
         f"  KM = KB + BMT      {design['km_m']:>10.3f} m "
         f"(KB {design['kb_m']:.3f} + BMT {design['bmt_m']:.3f})"
     )
-    print(f"  TPC                {design['tpc_t_per_cm']:>10.2f} t/cm")
-    print(f"  LCB                {design['lcb_pct_lpp']:>+10.4f} %Lpp")
+    _pout(f"  TPC                {design['tpc_t_per_cm']:>10.2f} t/cm")
+    _pout(f"  LCB                {design['lcb_pct_lpp']:>+10.4f} %Lpp")
     gz = summary.get("gz_curve")
     if gz is not None:
-        print("-" * 64)
-        print(
+        _pout("-" * 64)
+        _pout(
             f"large-angle stability at KG {gz['kg_m']:.2f} m "
             f"(displacement {gz['displacement_t']:.1f} t, "
             f"equal-volume waterlines <= {gz['volume_tolerance']:.1%}):"
         )
-        print("   phi    GZ(m)  shape l_s  dynamic arm")
+        _pout("   phi    GZ(m)  shape l_s  dynamic arm")
         for point in gz["points"]:
-            print(
+            _pout(
                 f"  {point['angle_deg']:4.0f}deg {point['gz_m']:>7.3f} "
                 f"{point['shape_arm_m']:>10.3f} "
                 f"{point['dynamic_arm_mrad']:>11.4f} m*rad"
@@ -1204,57 +1274,57 @@ def _print_summary(summary: dict) -> None:
         vanishing_text = (
             f"{vanishing:.1f}deg" if vanishing is not None else "> 80deg"
         )
-        print(
+        _pout(
             f"  max GZ {gz['gz_max_m']:.3f} m at "
             f"{gz['angle_max_deg']:.1f}deg; vanishing angle "
             f"{vanishing_text}"
         )
     criteria = summary.get("stability_criteria")
     if criteria is not None:
-        print("-" * 64)
-        print(f"intact stability criteria - {criteria['rule']}:")
+        _pout("-" * 64)
+        _pout(f"intact stability criteria - {criteria['rule']}:")
         for entry in criteria["criteria"]:
             verdict = "PASS" if entry["passed"] else "FAIL"
-            print(
+            _pout(
                 f"  {entry['criterion_id']:18s} "
                 f"required {entry['required']:>8.3f} {entry['unit']:6s} "
                 f"actual {entry['actual']:>9.4f}  {verdict}"
             )
-        print(
+        _pout(
             f"  GM0 {criteria['gm0_m']:.3f} m (KG "
             f"{criteria['kg_m']:.2f} m); overall: "
             f"{'ALL PASS' if criteria['all_passed'] else 'FAILURES PRESENT'}"
         )
     weather = summary.get("weather_criterion")
     if weather is not None:
-        print("-" * 64)
-        print(f"severe wind and rolling - {weather['rule']}:")
-        print(
+        _pout("-" * 64)
+        _pout(f"severe wind and rolling - {weather['rule']}:")
+        _pout(
             f"  A {weather['windage_area_m2']:.0f} m2 at Z "
             f"{weather['windage_lever_z_m']:.2f} m, P "
             f"{weather['wind_pressure_pa']:.0f} Pa -> "
             f"lw1 {weather['lw1_m'] * 1000:.1f} mm, "
             f"lw2 {weather['lw2_m'] * 1000:.1f} mm"
         )
-        print(
+        _pout(
             f"  roll: T {weather['roll_period_s']:.2f} s, phi_1 "
             f"{weather['phi1_deg']:.2f} deg; steady heel phi_0 "
             f"{weather['phi0_deg']:.3f} deg (deck edge at "
             f"{weather['deck_edge_angle_deg']:.2f} deg)"
         )
-        print(
+        _pout(
             f"  area a {weather['area_a_mrad']:.4f} vs b "
             f"{weather['area_b_mrad']:.4f} m*rad; overall: "
             f"{'ALL PASS' if weather['all_passed'] else 'FAILURES PRESENT'}"
         )
     freeboard = summary.get("freeboard")
     if freeboard is not None:
-        print("-" * 64)
+        _pout("-" * 64)
         if freeboard.get("skipped"):
-            print(f"load-line freeboard: SKIPPED - {freeboard['reason']}")
+            _pout(f"load-line freeboard: SKIPPED - {freeboard['reason']}")
         else:
-            print("load-line freeboard (type B, summer minimum):")
-            print(
+            _pout("load-line freeboard (type B, summer minimum):")
+            _pout(
                 f"  F0 {freeboard['f0']:,.0f} mm + corrections "
                 f"{freeboard['minimum_freeboard_mm'] - freeboard['f0']:,.0f} "
                 f"mm = minimum {freeboard['minimum_freeboard_mm']:,.0f} mm; "
@@ -1264,17 +1334,17 @@ def _print_summary(summary: dict) -> None:
             )
     seakeep = summary.get("seakeeping")
     if seakeep is not None:
-        print("-" * 64)
-        print("seakeeping first-level estimate (task 3.8 stage 1):")
-        print(
+        _pout("-" * 64)
+        _pout("seakeeping first-level estimate (task 3.8 stage 1):")
+        _pout(
             f"  roll natural period   {seakeep['roll_period_s']:>7.2f} s "
             f"(simple form {seakeep['roll_period_simple_s']:.2f} s)"
         )
-        print(
+        _pout(
             f"  pitch / heave periods {seakeep['pitch_period_s']:>7.2f} s / "
             f"{seakeep['heave_period_s']:.2f} s"
         )
-        print(
+        _pout(
             f"  effective wave slope K {seakeep['effective_wave_slope_k']:.3f}; "
             f"resonant roll amplification 1/(2 mu) = "
             f"{seakeep['roll_amplification_resonant']:.1f} at mu "
@@ -1285,77 +1355,78 @@ def _print_summary(summary: dict) -> None:
                 "RESONANCE BAND"
                 if check["in_resonance_band"] else "outside band"
             )
-            print(
+            _pout(
                 f"  {check['motion']:12s} vs T "
                 f"{check['wave_period_s']:.0f} s: Lambda "
                 f"{check['tuning_factor']:.2f} -> {verdict}"
             )
         loss = seakeep.get("speed_loss")
         if loss and not loss.get("skipped"):
-            print(f"  speed loss (Kwon)  : BN {loss['beaufort']:.0f} "
+            _pout(f"  speed loss (Kwon)  : BN {loss['beaufort']:.0f} "
                   f"{loss['direction']} -> {loss['delta_v_percent']:.1f}% "
                   f"slower (V2/V1 {loss['speed_ratio_v2_v1']})")
         elif loss and loss.get("skipped"):
-            print(f"  speed loss (Kwon)  : refused - "
+            _pout(f"  speed loss (Kwon)  : refused - "
                   f"{' '.join(str(loss['reason']).split())[:90]}")
-        print("-" * 64)
+        _pout("-" * 64)
         # P0-3 (review 2026-09-25): stdout is the agent-facing contract —
     # the chain's terminal product (power, diameter, efficiency) must
     # appear here in ALL its states, not only in the report/JSON.
     prop = summary.get("propeller_design")
-    print("-" * 64)
-    print("speed & propeller (task 3.3):")
+    _pout("-" * 64)
+    _pout("speed & propeller (task 3.3):")
     if prop is None:
-        print("  propeller         : not requested (no propeller block "
+        _pout("  propeller         : not requested (no propeller block "
               "in the task book)")
     elif prop.get("skipped"):
         first = " ".join(str(prop.get("reason", "")).split())[:110]
-        print(f"  propeller         : REFUSED at {prop.get('stage')} - "
+        _pout(f"  propeller         : REFUSED at {prop.get('stage')} - "
               f"{first}")
-        print("  details           : see --report (structured refusal) "
+        _pout("  details           : see --report (structured refusal) "
               "or --json")
     else:
-        print(f"  propeller         : {prop.get('series')}, "
+        _pout(f"  propeller         : {prop.get('series')}, "
               f"D {prop.get('diameter_m')} m, P/D {prop.get('pitch_ratio')}, "
               f"eta_o {prop.get('eta_open_water')}")
-        print(f"  power             : PD {prop.get('delivered_power_kw'):,.1f} kW"
+        _pout(f"  power             : PD {prop.get('delivered_power_kw'):,.1f} kW"
               f" / PS {prop.get('shaft_power_kw'):,.1f} kW at "
               f"{prop.get('service_speed_kn')} kn")
         cav = prop.get("cavitation")
         unchecked = prop.get("cavitation_unchecked")
         if cav is not None:
             state = "ok" if cav.get("ok") else "NOT ok (area short)"
-            print(f"  cavitation        : sigma {cav.get('sigma_0_7r')} "
+            _pout(f"  cavitation        : sigma {cav.get('sigma_0_7r')} "
               f"CHECKED {state}")
         elif unchecked is not None:
             side = ("low side = higher cavitation risk"
                     if unchecked.get("side") == "low"
                     else "high side = conservative direction")
-            print(f"  cavitation        : UNCHECKED - sigma "
+            _pout(f"  cavitation        : UNCHECKED - sigma "
                   f"{unchecked.get('sigma_0_7r')} outside the verified band "
                   f"{unchecked.get('band')[0]}-{unchecked.get('band')[1]} "
                   f"({side})")
         else:
-            print("  cavitation        : not run (no shaft immersion "
+            _pout("  cavitation        : not run (no shaft immersion "
                   "declared)")
         sens = prop.get("resistance_sensitivity")
         if sens and sens.get("in_c0_peak_zone"):
-            print(f"  sensitivity       : C0 PEAK ZONE (family peak "
+            _pout(f"  sensitivity       : C0 PEAK ZONE (family peak "
                   f"{sens.get('c0_family_peak_v_sqrt_l')}, local slope "
                   f"{sens.get('c0_local_slope_pct_per_0p05'):+.1f}%/0.05, "
                   f"Ac corridor {sens.get('admiralty_corridor')}) - "
                   f"single-point power is trend-unreliable here")
-    print("JSON summary and CSV available via --json / --csv redirection.")
+    _pout("JSON summary and CSV available via --json / --csv redirection.")
 
 
 def _print_json(summary: dict) -> None:
-    print(json.dumps(summary, indent=2, ensure_ascii=False))
+    _emit_json(summary)
 
 
 def _write_json(summary: dict, path: str) -> None:
     """P2-1: --json PATH writes the document instead of stdout."""
-    Path(path).parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as handle:
+    target = _path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with open(target, "w", encoding="utf-8") as handle:
         handle.write(json.dumps(summary, indent=2, ensure_ascii=False))
 
 
@@ -1398,9 +1469,10 @@ def _missing_chart_deps() -> list[str]:
 
 def _write_csv(summary: dict, path: str) -> None:
     """P2-1: --csv PATH writes the UTF-8-SIG table instead of stdout."""
-    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    target = _path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
     labels = [label for _, label in _HYDRO_COLUMNS]
-    with open(path, "w", encoding="utf-8-sig", newline="") as handle:
+    with open(target, "w", encoding="utf-8-sig", newline="") as handle:
         writer = csv.writer(handle, lineterminator="\n")
         writer.writerow(labels)
         for row in summary["hydrostatics"]:
@@ -1416,8 +1488,14 @@ def _print_csv(summary: dict) -> None:
     writer.writerow(labels)
     for row in summary["hydrostatics"]:
         writer.writerow([f"{row[label]:.4f}" for label in labels])
-    sys.stdout.buffer.write(buffer.getvalue().encode("utf-8-sig"))
-    sys.stdout.buffer.flush()
+    stream = _out_stream()
+    buf = getattr(stream, "buffer", None)
+    if buf is not None:
+        buf.write(buffer.getvalue().encode("utf-8-sig"))
+        buf.flush()
+    else:
+        stream.write("\ufeff" + buffer.getvalue())
+        stream.flush()
 
 
 # ---------------------------------------------------------------------------
@@ -1433,26 +1511,29 @@ _WORKSPACE_NOTE = (
     "handles persist only inside --workspace PATH; pass the same path "
     "on every command or the ledger will not carry them across calls")
 
-#: teaching-mode annotations (mode="teaching"): plain-language notes for
-#: beginners plus the governing whitelist sources - engineering mode
-#: (the default) never emits this block, keeping its JSON contract stable
-_TEACHING_NOTES = TEACHING_NOTES  # shared with the local GUI (Stage 1.3)
+def _teaching_note(command: str):
+    from .teaching import TEACHING_NOTES
+
+    return TEACHING_NOTES[command]
 
 
-_PACKAGED_PARENTS = {
-    "series60_digitised": load_parent_offsets,
-    "jbc_analytic": jbc_parent_offsets,
-}
-
-
-def _resolve_parent(name: str) -> OffsetsTable:
+def _resolve_parent(name: str):
     """A packaged parent at its registry-declared anchors.
 
     The builders own the declared defaults (the Series 60 digitisation
     scales; the JBC Cb 0.8580 / Cm 0.9981 / LCB anchor set) - reading
     them from the builders keeps the coefficients as registry data
     instead of duplicating numbers here."""
-    builder = _PACKAGED_PARENTS.get(name)
+    from .geometry import (
+        PARENT_HULL_ALGORITHMS,
+        jbc_parent_offsets,
+        load_parent_offsets,
+    )
+
+    builder = {
+        "series60_digitised": load_parent_offsets,
+        "jbc_analytic": jbc_parent_offsets,
+    }.get(name)
     if builder is None:
         raise SpecValidationError(
             "parent", name,
@@ -1478,18 +1559,28 @@ def _is_grid_csv(path: str) -> bool:
     return False
 
 
+def _hull_ctx(args):
+    from .workspace import Workspace
+
+    ws = Workspace.load(_path(args.workspace))
+    return ws, ws.hull(args.hull_id), ws.table(args.hull_id)
+
+
 def _run_hull_template(args) -> int:
     """hull-template: build a parametric template (parent ->
     mother-ship scale -> Lackenby) and register it under a handle."""
+    from .hull_templates import build_template
+    from .workspace import Workspace
+
     build = build_template(
         args.parent, lpp=args.lpp, beam=args.beam, draft=args.draft,
         cb_target=args.cb, lcb_target_pct=args.lcb_pct,
         ship_type=args.ship_type, name=args.hull_id)
-    ws = (Workspace.load(args.workspace)
-          if Path(args.workspace).is_file() else Workspace())
+    ws_path = _path(args.workspace)
+    ws = Workspace.load(ws_path) if ws_path.is_file() else Workspace()
     snap = ws.register_hull(build.table, args.hull_id, label=args.label)
-    target = ws.save(args.workspace)
-    print(json.dumps({
+    target = ws.save(ws_path)
+    _emit_json({
         "ok": True,
         "snapshot": snap.to_dict(),
         "declaration": build.declaration,
@@ -1497,8 +1588,8 @@ def _run_hull_template(args) -> int:
         "hull_ids": list(ws.hull_ids()),
         "mode": "engineering",
         "note": _WORKSPACE_NOTE,
-    }, ensure_ascii=False, indent=2))
-    print(f"workspace ledger -> {target}", file=sys.stderr)
+    })
+    _perr(f"workspace ledger -> {target}")
     return 0
 
 
@@ -1510,7 +1601,8 @@ def _run_hull_model(args) -> int:
     metres/offsets-backed)."""
     from .hull_model import HullModel
 
-    model = HullModel.from_iges(args.file, name=Path(args.file).stem)
+    file_path = _path(args.file)
+    model = HullModel.from_iges(str(file_path), name=file_path.stem)
     mesh = model.to_model_mesh(nu=args.nu, nv=args.nv)
     lo, hi = mesh.bounds()
     doc = {
@@ -1538,7 +1630,7 @@ def _run_hull_model(args) -> int:
             "vertices": [[float(c) for c in v] for v in mesh.vertices],
             "triangles": [[int(a) for a in t] for t in mesh.triangles],
         }
-        Path(args.mesh).write_text(json.dumps(out), encoding="utf-8")
+        _path(args.mesh).write_text(json.dumps(out), encoding="utf-8")
         doc["mesh_file"] = args.mesh
         doc["mesh_vertices"] = int(len(mesh.vertices))
         doc["mesh_triangles"] = int(len(mesh.triangles))
@@ -1549,9 +1641,10 @@ def _run_hull_model(args) -> int:
         from .model_registry import register_model, registry_path_for
 
         lo, hi = mesh.bounds()
+        ws_path = _path(args.workspace)
         registry = register_model(
-            registry_path_for(args.workspace), args.register, {
-                "file": str(Path(args.file).resolve()),
+            registry_path_for(ws_path), args.register, {
+                "file": str(file_path.resolve()),
                 "name": model.name,
                 "patch_count": len(model.patches()),
                 "symmetry": model.symmetry.to_dict(),
@@ -1561,14 +1654,18 @@ def _run_hull_model(args) -> int:
                 },
             })
         doc["registered_model_id"] = args.register
-        doc["registry"] = str(registry_path_for(args.workspace))
+        doc["registry"] = str(registry_path_for(ws_path))
         doc["registered_models"] = sorted(registry["models"])
-    print(json.dumps(doc, ensure_ascii=False, indent=2))
+    _emit_json(doc)
     return 0
 
 
 def _run_hull_register(args) -> int:
     """hull-register: put a hull under a handle in the shared ledger."""
+    from .geometry import load_offsets_csv
+    from .hull_import import load_offsets_grid_csv
+    from .workspace import Workspace
+
     if args.parent and args.csv:
         raise RuntimeError(
             "--parent and a CSV source are mutually exclusive; pick one")
@@ -1577,12 +1674,13 @@ def _run_hull_register(args) -> int:
             "give an offsets CSV (with --lpp/--beam/--draft) or "
             "--parent NAME")
     if args.csv:
-        if _is_grid_csv(args.csv):
+        csv_path = _path(args.csv)
+        if _is_grid_csv(str(csv_path)):
             # self-describing grid (station_m + wl_<height> columns,
             # Stage 2 C1): the table carries its own scales, so
             # --lpp/--beam are optional VALIDATED declarations here
             table = load_offsets_grid_csv(
-                args.csv, lpp=args.lpp, beam=args.beam)
+                str(csv_path), lpp=args.lpp, beam=args.beam)
             if args.draft is not None:
                 # the grid may tabulate ABOVE the design draft (deck-
                 # region waterlines); the declaration must sit inside
@@ -1601,32 +1699,34 @@ def _run_hull_register(args) -> int:
                 raise RuntimeError(
                     "a CSV source needs --" + "/--".join(missing) +
                     " (the raw table carries no moulded scales)")
-            table = load_offsets_csv(args.csv, lpp=args.lpp, beam=args.beam,
+            table = load_offsets_csv(str(csv_path), lpp=args.lpp, beam=args.beam,
                                      draft=args.draft)
     else:
         table = _resolve_parent(args.parent)
-    ws = (Workspace.load(args.workspace)
-          if Path(args.workspace).is_file() else Workspace())
+    ws_path = _path(args.workspace)
+    ws = Workspace.load(ws_path) if ws_path.is_file() else Workspace()
     snap = ws.register_hull(table, args.hull_id, label=args.label,
                             draft=args.draft)
-    target = ws.save(args.workspace)
-    print(json.dumps({
+    target = ws.save(ws_path)
+    _emit_json({
         "ok": True,
         "snapshot": snap.to_dict(),
         "workspace": str(target),
         "hull_ids": list(ws.hull_ids()),
         "mode": "engineering",
         "note": _WORKSPACE_NOTE,
-    }, ensure_ascii=False, indent=2))
-    print(f"workspace ledger -> {target}", file=sys.stderr)
+    })
+    _perr(f"workspace ledger -> {target}")
     return 0
 
 
 def _run_hull_lines(args) -> int:
     """hull-lines: true plane-surface curves for a registered hull."""
-    ws = Workspace.load(args.workspace)
-    snap = ws.hull(args.hull_id)
-    table = ws.table(args.hull_id)
+    from .drawing import save_lines_plan_dxf
+    from .intersections import curves_for_drawing, cut_all, parse_plane_spec, skin_mesh
+    from .surface import fit_offsets_surface, raw_offsets_for_drawing
+
+    _ws, snap, table = _hull_ctx(args)
     planes = parse_plane_spec(args.planes, table)
     mesh = skin_mesh(fit_offsets_surface(table))
     curves = cut_all(mesh, planes, mirror=args.mirror)
@@ -1648,30 +1748,37 @@ def _run_hull_lines(args) -> int:
         "mode": args.mode,
     }
     if args.mode == "teaching":
-        doc["teaching"] = _TEACHING_NOTES["hull-lines"]
+        doc["teaching"] = _teaching_note("hull-lines")
     if args.out:
-        target = Path(args.out)
+        target = _path(args.out)
         target.parent.mkdir(parents=True, exist_ok=True)
         payload = {"schema": "openhull-curves-v1", "hull_id": args.hull_id,
                    "groups": curves_for_drawing(curves)}
         target.write_text(json.dumps(payload, ensure_ascii=False),
                           encoding="utf-8")
         doc["curve_file"] = str(target)
-        print(f"curve points -> {target}", file=sys.stderr)
+        _perr(f"curve points -> {target}")
     if args.dxf:
         raw = raw_offsets_for_drawing(table, snap.draft_m)
-        dxf_path = save_lines_plan_dxf(raw, args.dxf, curves=curves)
+        dxf_path = save_lines_plan_dxf(raw, str(_path(args.dxf)), curves=curves)
         doc["dxf"] = dxf_path
-        print(f"lines-plan DXF -> {dxf_path}", file=sys.stderr)
-    print(json.dumps(doc, ensure_ascii=False, indent=2))
+        _perr(f"lines-plan DXF -> {dxf_path}")
+    _emit_json(doc)
     return 0
 
 
 def _run_hull_attitude(args) -> int:
     """hull-attitude: trimmed waterplane + two-path buoyancy."""
-    ws = Workspace.load(args.workspace)
-    snap = ws.hull(args.hull_id)
-    table = ws.table(args.hull_id)
+    from .attitude import (
+        Attitude,
+        buoyancy_at_attitude,
+        waterline_at_attitude,
+        waterplane_properties,
+    )
+    from .intersections import skin_mesh
+    from .surface import fit_offsets_surface
+
+    _ws, snap, table = _hull_ctx(args)
     att = Attitude(draft_mid_m=args.draft, trim_deg=args.trim)
     x_mid = float(table.lpp) / 2.0
     # 200x80 mesh: the b2 cross-check at this calibre measured a worst
@@ -1693,29 +1800,30 @@ def _run_hull_attitude(args) -> int:
         "mode": args.mode,
     }
     if args.mode == "teaching":
-        doc["teaching"] = _TEACHING_NOTES["hull-attitude"]
-    print(json.dumps(doc, ensure_ascii=False, indent=2))
+        doc["teaching"] = _teaching_note("hull-attitude")
+    _emit_json(doc)
     return 0
 
 
 def _run_hull_iges(args) -> int:
     """hull-iges: export the registered hull's fitted skin as IGES."""
-    ws = Workspace.load(args.workspace)
-    ws.hull(args.hull_id)          # unknown handles refuse first
-    table = ws.table(args.hull_id)
+    from .iges import save_skin_iges
+    from .surface import fit_offsets_surface
+
+    _ws, _snap, table = _hull_ctx(args)
     skin = fit_offsets_surface(table)
-    out = Path(args.out)
+    out = _path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     save_skin_iges(skin, str(out))
-    print(json.dumps({
+    _emit_json({
         "ok": True,
         "hull_id": args.hull_id,
         "iges": str(out),
         "bytes": out.stat().st_size,
         "surfaces": 1,
         "mode": "engineering",
-    }, ensure_ascii=False, indent=2))
-    print(f"IGES -> {out}", file=sys.stderr)
+    })
+    _perr(f"IGES -> {out}")
     return 0
 
 
@@ -1743,9 +1851,7 @@ def _run_hull_kn(args) -> int:
     """hull-kn: the KN cross-curve table for a registered hull."""
     from .b2 import kn_table
 
-    ws = Workspace.load(args.workspace)
-    snap = ws.hull(args.hull_id)
-    table = ws.table(args.hull_id)
+    _ws, snap, table = _hull_ctx(args)
     deltas = _float_list(args.displacements, "--displacements")
     angles = (tuple(range(10, 81, 10)) if args.angles is None
               else tuple(_float_list(args.angles, "--angles")))
@@ -1767,7 +1873,7 @@ def _run_hull_kn(args) -> int:
         "note": _WORKSPACE_NOTE,
     }
     if args.csv:
-        target = Path(args.csv)
+        target = _path(args.csv)
         target.parent.mkdir(parents=True, exist_ok=True)
         lines = ["displacement_t,"
                  + ",".join(f"KN_deg_{a:g}" for a in kn.angles_deg)]
@@ -1775,8 +1881,8 @@ def _run_hull_kn(args) -> int:
             lines.append(f"{d:.1f}," + ",".join(f"{v:.4f}" for v in row))
         target.write_text("\n".join(lines) + "\n", encoding="utf-8-sig")
         doc["csv"] = str(target)
-        print(f"KN table CSV -> {target}", file=sys.stderr)
-    print(json.dumps(doc, ensure_ascii=False, indent=2))
+        _perr(f"KN table CSV -> {target}")
+    _emit_json(doc)
     return 0
 
 
@@ -1784,40 +1890,13 @@ def _load_compartment_yaml(path) -> dict:
     """The light compartment file (Stage 3.3): a mapping with a
     non-empty ``compartments`` list - the same entry fields as the
     task book's arrangement block, without the full task-book schema."""
-    if not path.exists():
-        raise SpecValidationError(
-            "compartment file", str(path), "an existing YAML file",
-            "the compartment file declares the boxes the capacity "
-            "report intersects with the hull; without it there is "
-            "nothing to report.")
-    if not path.is_file():
-        raise SpecValidationError(
-            "compartment file", str(path), "an existing YAML file",
-            "the path exists but is a directory; give the path to the "
-            "compartment YAML file itself.")
-    try:
-        text = path.read_text(encoding="utf-8")
-    except UnicodeDecodeError as error:
-        raise SpecValidationError(
-            "compartment file", str(path), "a UTF-8 encoded YAML file",
-            f"the file is not valid UTF-8 ({error.reason} near byte "
-            f"{error.start}); re-save as UTF-8.") from error
-    try:
-        data = _strict_yaml_load(text)
-    except yaml.YAMLError as error:
-        mark = getattr(error, "problem_mark", None)
-        where = f" at line {mark.line + 1}" if mark else ""
-        problem = getattr(error, "problem", None) or str(error)
-        raise SpecValidationError(
-            "compartment file", str(path), "well-formed YAML",
-            f"the file could not be parsed as YAML{where}: {problem}."
-        ) from error
-    if not isinstance(data, dict):
-        raise SpecValidationError(
-            "compartment file", str(path), "a YAML mapping",
-            "the compartment file must be a mapping with a "
-            f"``compartments`` list; the file parsed to "
-            f"{type(data).__name__}.")
+    data = _load_yaml_mapping(
+        _path(path), "compartment file",
+        missing_why="the compartment file declares the boxes the capacity "
+                    "report intersects with the hull; without it there is "
+                    "nothing to report.",
+        mapping_why="the compartment file must be a mapping with a ``compartments`` list",
+    )
     unknown = [k for k in data
                if k not in ("compartments", "double_bottom_top_m")]
     if unknown:
@@ -1844,9 +1923,7 @@ def _run_hull_compartments(args) -> int:
     block, or (default) the declared bulk-carrier scheme."""
     from .compartments import compartment_volumes
 
-    ws = Workspace.load(args.workspace)
-    snap = ws.hull(args.hull_id)
-    table = ws.table(args.hull_id)
+    _ws, snap, table = _hull_ctx(args)
     arrangement = _resolve_arrangement(args, snap, table)
     rep = compartment_volumes(
         table, arrangement, depth_m=args.depth,
@@ -1869,7 +1946,7 @@ def _run_hull_compartments(args) -> int:
                 "P+S pair; sounding tables assume the ship upright",
     }
     if args.csv:
-        target = Path(args.csv)
+        target = _path(args.csv)
         target.parent.mkdir(parents=True, exist_ok=True)
         lines = ["compartment,level_m,volume_m3,cx_m,cy_slice_m,cz_m"]
         for c in rep.compartments:
@@ -1879,8 +1956,8 @@ def _run_hull_compartments(args) -> int:
                     f"{s.cx_m:.3f},{s.cy_slice_m:.3f},{s.cz_m:.3f}")
         target.write_text("\n".join(lines) + "\n", encoding="utf-8-sig")
         doc["csv"] = str(target)
-        print(f"sounding table CSV -> {target}", file=sys.stderr)
-    print(json.dumps(doc, ensure_ascii=False, indent=2))
+        _perr(f"sounding table CSV -> {target}")
+    _emit_json(doc)
     return 0
 
 
@@ -1888,39 +1965,12 @@ def _load_condition_yaml(path) -> dict:
     """The light loading-condition file (Stage 3.4): a mapping whose
     ``condition`` block declares the lightship and the load items.
     The block itself is audited by loading.condition_from_dict."""
-    if not path.exists():
-        raise SpecValidationError(
-            "condition file", str(path), "an existing YAML file",
-            "the condition file declares the lightship and the load "
-            "items; without it there is no condition to load.")
-    if not path.is_file():
-        raise SpecValidationError(
-            "condition file", str(path), "an existing YAML file",
-            "the path exists but is a directory; give the path to the "
-            "condition YAML file itself.")
-    try:
-        text = path.read_text(encoding="utf-8")
-    except UnicodeDecodeError as error:
-        raise SpecValidationError(
-            "condition file", str(path), "a UTF-8 encoded YAML file",
-            f"the file is not valid UTF-8 ({error.reason} near byte "
-            f"{error.start}); re-save as UTF-8.") from error
-    try:
-        data = _strict_yaml_load(text)
-    except yaml.YAMLError as error:
-        mark = getattr(error, "problem_mark", None)
-        where = f" at line {mark.line + 1}" if mark else ""
-        problem = getattr(error, "problem", None) or str(error)
-        raise SpecValidationError(
-            "condition file", str(path), "well-formed YAML",
-            f"the file could not be parsed as YAML{where}: {problem}."
-        ) from error
-    if not isinstance(data, dict):
-        raise SpecValidationError(
-            "condition file", str(path), "a YAML mapping",
-            "the condition file must be a mapping with a "
-            f"``condition`` block; the file parsed to "
-            f"{type(data).__name__}.")
+    data = _load_yaml_mapping(
+        _path(path), "condition file",
+        missing_why="the condition file declares the lightship and the load "
+                    "items; without it there is no condition to load.",
+        mapping_why="the condition file must be a mapping with a ``condition`` block",
+    )
     unknown = [k for k in data if k != "condition"]
     if unknown:
         raise SpecValidationError(
@@ -1955,12 +2005,12 @@ def _resolve_arrangement(args, snap, table):
     top_wl = float(_np.max(table.waterlines))
     depth_hint = args.depth if args.depth is not None else top_wl
     if args.taskbook:
-        data = _load_taskbook(Path(args.taskbook))
+        data = _load_taskbook(args.taskbook)
         return arrangement_from_taskbook(
             data, lpp_m=snap.lpp_m, depth_m=depth_hint,
             beam_m=snap.beam_m)
     if args.compartments:
-        data = _load_compartment_yaml(Path(args.compartments))
+        data = _load_compartment_yaml(args.compartments)
         return arrangement_from_compartments_block(
             data, lpp_m=snap.lpp_m, depth_m=depth_hint,
             beam_m=snap.beam_m)
@@ -1980,12 +2030,10 @@ def _run_hull_loading(args) -> int:
             "--condition", None, "a condition YAML file",
             "hull-loading assembles ONE declared condition; pass the "
             "light condition file (lightship + load items).")
-    ws = Workspace.load(args.workspace)
-    snap = ws.hull(args.hull_id)
-    table = ws.table(args.hull_id)
+    _ws, snap, table = _hull_ctx(args)
     arrangement = _resolve_arrangement(args, snap, table)
     condition = condition_from_dict(
-        _load_condition_yaml(Path(args.condition)))
+        _load_condition_yaml(args.condition))
     result = load_condition(
         table, arrangement, condition, depth_m=args.depth,
         sounding_levels=args.levels, crosscheck_columns=args.columns)
@@ -2017,7 +2065,7 @@ def _run_hull_loading(args) -> int:
                 "draft (the small-heel loading-computer convention, "
                 "declared)",
     }
-    print(json.dumps(doc, ensure_ascii=False, indent=2))
+    _emit_json(doc)
     return 0
 
 
@@ -2034,12 +2082,10 @@ def _run_hull_damage(args) -> int:
             "hull-damage runs on a LOADING condition (the ship as "
             "loaded when she grounds); pass the light condition "
             "file.")
-    ws = Workspace.load(args.workspace)
-    snap = ws.hull(args.hull_id)
-    table = ws.table(args.hull_id)
+    _ws, snap, table = _hull_ctx(args)
     arrangement = _resolve_arrangement(args, snap, table)
     condition = condition_from_dict(
-        _load_condition_yaml(Path(args.condition)))
+        _load_condition_yaml(args.condition))
     damages = parse_damage_spec(args.damage)
     extra: dict = {}
     if args.angles:
@@ -2064,7 +2110,7 @@ def _run_hull_damage(args) -> int:
                 "vanishing angle; the margin-line criterion is "
                 "reported as the residual freeboard to the deck line",
     })
-    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    _emit_json(payload)
     return 0
 
 
@@ -2078,9 +2124,7 @@ def _run_hull_strength(args) -> int:
         still_water_girder,
     )
 
-    ws = Workspace.load(args.workspace)
-    snap = ws.hull(args.hull_id)
-    table = ws.table(args.hull_id)
+    _ws, snap, table = _hull_ctx(args)
     lpp = float(table.stations[-1])
     beam = float(table.beam)
     # the girder needs a draft; the even-keel draft is either declared
@@ -2111,7 +2155,7 @@ def _run_hull_strength(args) -> int:
                 "NOT mixed in (the two differ by a factor 1.6, "
                 "AGENTS.md section 5)",
     }
-    print(json.dumps(doc, ensure_ascii=False, indent=2))
+    _emit_json(doc)
     return 0
 
 
@@ -2142,16 +2186,15 @@ def _run_hull_ffd(args) -> int:
     variation is a first-class ledger citizen (lines, attitude, IGES,
     GUI all work on it)."""
     from .hull_ffd import bulge_table
+    from .hydrostatics import hydrostatics_at
 
-    ws = Workspace.load(args.workspace)
-    snap = ws.hull(args.hull_id)
-    table = ws.table(args.hull_id)
+    ws, snap, table = _hull_ctx(args)
     x_frac, amp, length_frac = (float(v) for v in args.bulge)
     new_table, report = bulge_table(
         table, x_frac=x_frac, amp=amp, length_frac=length_frac)
     hydro_after = hydrostatics_at(new_table, snap.draft_m)
     snap_new = ws.register_hull(new_table, args.as_hull_id, label=args.label)
-    target = ws.save(args.workspace)
+    target = ws.save(_path(args.workspace))
     doc = {
         "ok": True,
         "source": snap.to_dict(),
@@ -2172,8 +2215,8 @@ def _run_hull_ffd(args) -> int:
                 "ledger citizen - hull-lines/hull-attitude/hull-iges/"
                 "gui all address it by its new handle",
     }
-    print(json.dumps(doc, ensure_ascii=False, indent=2))
-    print(f"workspace ledger -> {target}", file=sys.stderr)
+    _emit_json(doc)
+    _perr(f"workspace ledger -> {target}")
     return 0
 
 
@@ -2182,11 +2225,10 @@ def _run_hull_unfold(args) -> int:
     optionally write the 1:1 DXF parts drawing.  The developability
     gate runs INSIDE unfold_panel: a doubly-curved panel refuses with
     its measured drift - that refusal IS the answer, not a failure."""
+    from .drawing import save_plate_dxf
     from .plate_unfold import table_panel_grid, unfold_panel
 
-    ws = Workspace.load(args.workspace)
-    snap = ws.hull(args.hull_id)
-    table = ws.table(args.hull_id)
+    _ws, snap, table = _hull_ctx(args)
     x_lo, x_hi = _parse_span(args.x, "x")
     z_lo, z_hi = _parse_span(args.z, "z")
     points, meta = table_panel_grid(table, (x_lo, x_hi), (z_lo, z_hi))
@@ -2208,10 +2250,10 @@ def _run_hull_unfold(args) -> int:
     if args.dxf:
         title = (f"{args.hull_id} plate x {x_lo:g}-{x_hi:g} m, "
                  f"z {z_lo:g}-{z_hi:g} m")
-        dxf_path = save_plate_dxf(report, args.dxf, title=title, meta=meta)
+        dxf_path = save_plate_dxf(report, str(_path(args.dxf)), title=title, meta=meta)
         doc["dxf"] = dxf_path
-        print(f"plate DXF -> {dxf_path}", file=sys.stderr)
-    print(json.dumps(doc, ensure_ascii=False, indent=2))
+        _perr(f"plate DXF -> {dxf_path}")
+    _emit_json(doc)
     return 0
 
 
@@ -2225,10 +2267,11 @@ def _run_gui(args) -> int:
     import webbrowser
 
     from .gui_server import GuiServer
-    server = GuiServer(workspace=args.workspace, port=args.port)
+    ws_path = str(_path(args.workspace))
+    server = GuiServer(workspace=ws_path, port=args.port)
     url = server.url()
-    print(f"OpenHull 本地工作台 -> {url}")
-    print(f"工作区台账: {args.workspace}"
+    _pout(f"OpenHull 本地工作台 -> {url}")
+    _pout(f"工作区台账: {ws_path}"
           f"（AI/命令行改动会实时刷新；Ctrl+C 退出）")
     if not args.no_browser:
         webbrowser.open(url)
@@ -2242,7 +2285,7 @@ def _run_gui(args) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
+    parser = _CliParser(
         prog="openhull",
         description="Agent-orchestrated ship preliminary design (stage 1).",
     )
@@ -2363,7 +2406,7 @@ def main(argv: list[str] | None = None) -> int:
     hull_register.add_argument(
         "--parent", default=None,
         help="register a packaged parent instead of a CSV: one of "
-             + ", ".join(sorted(PARENT_HULL_ALGORITHMS)))
+             "jbc_analytic, series60_digitised")
     hull_register.add_argument(
         "--label", default="",
         help="human-readable label (defaults to the handle)")
@@ -2751,80 +2794,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        if args.command == "run":
-            summary = run_taskbook(args.taskbook,
-                                   hydro_curve_chart=args.hydro_curve_chart,
-                                   report_path=args.report,
-                                   arrangement_dxf_path=args.arrangement_dxf,
-                                   arrangement_chart_path=args.arrangement_chart,
-                                   hydro_step=args.csv_step)
-            # P2-1: the file forms combine freely; stdout can serve
-            # only one stream, so two bare flags are an argument error
-            if args.json is True and args.csv is True:
-                raise RuntimeError(
-                    "--json and --csv cannot both stream to stdout; "
-                    "give at least one of them a PATH")
-            if args.csv and args.csv is not True:
-                _write_csv(summary, args.csv)
-            elif args.csv:
-                _print_csv(summary)
-            if args.json and args.json is not True:
-                _write_json(summary, args.json)
-            elif args.json:
-                _print_json(summary)
-            if not args.json and not args.csv:
-                _print_summary(summary)
-            # artefact confirmations go to stderr: stdout must stay a
-            # pure JSON document (--json) or a pure CSV stream (--csv)
-            # so both remain pipeable (review 2026-09-24, N4)
-            for note in summary.get("chart_notes") or ():
-                print(f"note: {note}", file=sys.stderr)
-            for label, key in (
-                    ("hydrostatic curves chart", "hydrostatic_curve_chart"),
-                    ("design report", "report_path"),
-                    ("arrangement DXF", "arrangement_dxf"),
-                    ("arrangement chart", "arrangement_chart")):
-                if summary.get(key):
-                    print(f"{label} -> {summary[key]}", file=sys.stderr)
-        elif args.command == "optimize":
-            _run_optimize(args)
-        elif args.command == "check":
-            return _run_check(args)
-        elif args.command == "rao":
-            _run_rao(args)
-        elif args.command == "hull-register":
-            return _run_hull_register(args)
-        elif args.command == "hull-lines":
-            return _run_hull_lines(args)
-        elif args.command == "hull-attitude":
-            return _run_hull_attitude(args)
-        elif args.command == "hull-iges":
-            return _run_hull_iges(args)
-        elif args.command == "hull-template":
-            return _run_hull_template(args)
-        elif args.command == "hull-model":
-            return _run_hull_model(args)
-        elif args.command == "hull-ffd":
-            return _run_hull_ffd(args)
-        elif args.command == "hull-unfold":
-            return _run_hull_unfold(args)
-        elif args.command == "hull-kn":
-            return _run_hull_kn(args)
-        elif args.command == "hull-compartments":
-            return _run_hull_compartments(args)
-        elif args.command == "hull-loading":
-            return _run_hull_loading(args)
-        elif args.command == "hull-damage":
-            return _run_hull_damage(args)
-        elif args.command == "hull-strength":
-            return _run_hull_strength(args)
-        elif args.command == "gui":
-            return _run_gui(args)
+        handler = _COMMAND_HANDLERS[args.command]
+        rc = handler(args)
+        return 0 if rc is None else int(rc)
     except SpecValidationError as error:
-        print(f"error: {error}", file=sys.stderr)
+        _perr(f"error: {error}")
         return 2
     except RuntimeError as error:
-        print(f"error: {error}", file=sys.stderr)
+        _perr(f"error: {error}")
         return 3
     except Exception as error:
         # round-7 OH-02 last resort: nothing user-facing may surface as
@@ -2833,20 +2810,60 @@ def main(argv: list[str] | None = None) -> int:
         import os
         if os.environ.get("OPENHULL_DEBUG"):
             raise
-        print(f"error: unexpected {type(error).__name__}: {error}",
-              file=sys.stderr)
-        print("hint: this should not happen - please file an issue "
+        _perr(f"error: unexpected {type(error).__name__}: {error}")
+        _perr("hint: this should not happen - please file an issue "
               "(https://github.com/5777-wq/OpenHull/issues) with the "
-              "task book and this message.", file=sys.stderr)
+              "task book and this message.")
         return 2
+
+
+def _run_run(args) -> int:
+    summary = run_taskbook(
+        args.taskbook,
+        hydro_curve_chart=args.hydro_curve_chart,
+        report_path=args.report,
+        arrangement_dxf_path=args.arrangement_dxf,
+        arrangement_chart_path=args.arrangement_chart,
+        hydro_step=args.csv_step,
+    )
+    # P2-1: the file forms combine freely; stdout can serve
+    # only one stream, so two bare flags are an argument error
+    if args.json is True and args.csv is True:
+        raise RuntimeError(
+            "--json and --csv cannot both stream to stdout; "
+            "give at least one of them a PATH")
+    if args.csv and args.csv is not True:
+        _write_csv(summary, args.csv)
+    elif args.csv:
+        _print_csv(summary)
+    if args.json and args.json is not True:
+        _write_json(summary, args.json)
+    elif args.json:
+        _print_json(summary)
+    if not args.json and not args.csv:
+        _print_summary(summary)
+    # artefact confirmations go to stderr: stdout must stay a
+    # pure JSON document (--json) or a pure CSV stream (--csv)
+    # so both remain pipeable (review 2026-09-24, N4)
+    for note in summary.get("chart_notes") or ():
+        _perr(f"note: {note}")
+    for label, key in (
+            ("hydrostatic curves chart", "hydrostatic_curve_chart"),
+            ("design report", "report_path"),
+            ("arrangement DXF", "arrangement_dxf"),
+            ("arrangement chart", "arrangement_chart")):
+        if summary.get(key):
+            _perr(f"{label} -> {summary[key]}")
     return 0
 
 
 def _run_rao(args) -> None:
     """Zero-speed rigid-body RAOs on the transformed real hull (3.8-2)."""
+    from .hydrostatics import hydrostatic_draft_rows, hydrostatics_table
+    from .linesplan import parent_to_taskbook
     from .seakeeping_bem import CapytaineUnavailable, compute_rigid_rao
 
-    data = _load_taskbook(Path(args.taskbook))
+    data = _load_taskbook(args.taskbook)
     spec, declared = _ship_spec_from_taskbook(data)
     parent_algorithm, parent_kwargs, _pmeta, _pdef = _parent_hull_selection(
         data)
@@ -2881,28 +2898,26 @@ def _run_rao(args) -> None:
             periods_s=periods,
         )
     except CapytaineUnavailable as error:
-        print(f"error: {error}", file=sys.stderr)
+        _perr(f"error: {error}")
         raise SystemExit(2) from error
     if args.json:
-        print(json.dumps(result.to_dict(), indent=2, ensure_ascii=False))
+        _emit_json(result.to_dict())
         return
     info = result.mesh_info
-    print("=" * 64)
-    print(f"zero-speed RAOs - {data.get('taskbook_id') or '(task book)'} "
+    _pout("=" * 64)
+    _pout(f"zero-speed RAOs - {data.get('taskbook_id') or '(task book)'} "
           f"({info['n_faces']} panels, deck at {info['deck_z_m']:.2f} m)")
-    print("=" * 64)
-    print(f"{'T (s)':>7} | {'heave m/m':>22} | "
+    _pout("=" * 64)
+    _pout(f"{'T (s)':>7} | {'heave m/m':>22} | "
           f"{'roll deg/m':>22} | {'pitch deg/m':>22}")
     for seas in ("head", "beam"):
         for period in result.periods_s:
             row = {p.motion: p for p in result.points
                    if p.seas == seas and p.period_s == period}
-            print(f"{period:>7.1f} | "
+            _pout(f"{period:>7.1f} | "
                   f"{row['heave'].rao_abs:>22.3f} | "
                   f"{row['roll'].rao_abs:>22.3f} | "
                   f"{row['pitch'].rao_abs:>22.3f}   ({seas})")
-
-
 
 
 def _parse_axis(spec: str) -> tuple[float, float, int]:
@@ -2939,7 +2954,20 @@ def _run_check(args) -> int:
     transform, IS Code criteria, cavitation, seakeeping) are listed as
     full-chain-only instead of being guessed at.
     """
-    data = _load_taskbook(Path(args.taskbook))
+    from .main_dimensions import (
+        B_OVER_T_BAND,
+        FN_BAND,
+        GRAVITY,
+        L_OVER_B_BAND,
+        L_OVER_DEPTH_BAND,
+    )
+    from .resistance import AYRE_V_SQRT_L_MAX, AYRE_V_SQRT_L_MIN, C0_FAMILY_BAND
+    from .weight_balance import (
+        solve_weight_balance,
+        solve_weight_balance_for_draft,
+    )
+
+    data = _load_taskbook(args.taskbook)
     spec, declared_draft = _ship_spec_from_taskbook(data)
     hard = _draft_is_hard(data)
     gates: list[dict] = []
@@ -3015,18 +3043,16 @@ def _run_check(args) -> int:
     }
     if getattr(args, "json", None):
         if args.json is not True:
-            with open(args.json, "w", encoding="utf-8") as handle:
-                handle.write(json.dumps(payload, indent=2,
-                                        ensure_ascii=False))
+            _write_json(payload, args.json)
         else:
-            print(json.dumps(payload, indent=2, ensure_ascii=False))
+            _emit_json(payload)
         return 1 if refused else 0
 
-    print("=" * 64)
-    print(f"OpenHull check - {payload['taskbook_id'] or '(task book)'} "
+    _pout("=" * 64)
+    _pout(f"OpenHull check - {payload['taskbook_id'] or '(task book)'} "
           f"(preflight: main dimensions + guard bands)")
-    print("=" * 64)
-    print(f"Lpp / B / D / T     : {lpp:.2f} / {balance.beam:.2f} / "
+    _pout("=" * 64)
+    _pout(f"Lpp / B / D / T     : {lpp:.2f} / {balance.beam:.2f} / "
           f"{balance.depth:.2f} / {balance.draft:.3f} m"
           f"   ({hard_note or 'soft draft mode'})")
     for g in gates:
@@ -3041,24 +3067,24 @@ def _run_check(args) -> int:
             state = "PASS (statistical constant)"
         else:
             state = "PASS"
-        print(f"{g['gate']:<24s}: {g['value']:>10.4f} {band_txt:<24s} "
+        _pout(f"{g['gate']:<24s}: {g['value']:>10.4f} {band_txt:<24s} "
               f"{state}")
     missing_deps = _missing_chart_deps()
     if missing_deps:
-        print(f"note: plotting deps missing ({', '.join(missing_deps)}) "
+        _pout(f"note: plotting deps missing ({', '.join(missing_deps)}) "
               f"-> charts will degrade to declared notes; data products "
               f"unaffected (exit code unchanged)")
     if refused:
-        print("-" * 64)
-        print(f"verdict             : {len(refused)}/{len(gates)} gates "
+        _pout("-" * 64)
+        _pout(f"verdict             : {len(refused)}/{len(gates)} gates "
               f"predict a refusal - adjust the task book above before "
               f"running; `openhull optimize` can sweep the feasible "
               f"region")
         return 1
-    print("-" * 64)
-    print("verdict             : all gates predicted PASS -> run the "
+    _pout("-" * 64)
+    _pout("verdict             : all gates predicted PASS -> run the "
           "full chain")
-    print("full-chain only     : IS Code 2.2/2.3 criteria, cavitation "
+    _pout("full-chain only     : IS Code 2.2/2.3 criteria, cavitation "
           "check, seakeeping, propeller stage")
     return 0
 
@@ -3068,7 +3094,18 @@ def _service_kn(spec) -> float:
 
 
 def _run_optimize(args) -> None:
-    data = _load_taskbook(Path(args.taskbook))
+    from .optimize import (
+        ScanConfig,
+        SweepGrid,
+        design_space_scan,
+        pareto_front,
+    )
+    from .weight_balance import (
+        solve_weight_balance,
+        solve_weight_balance_for_draft,
+    )
+
+    data = _load_taskbook(args.taskbook)
     spec, declared_draft = _ship_spec_from_taskbook(data)
     parent_algorithm, parent_kwargs, parent_meta, _pdef = (
         _parent_hull_selection(data))
@@ -3179,14 +3216,14 @@ def _run_optimize(args) -> None:
 
     def progress(done: int, total: int, label: str) -> None:
         # one line per candidate keeps redirected logs readable
-        print("[%d/%d] %s" % (done + 1, total, label), flush=True)
+        _pout("[%d/%d] %s" % (done + 1, total, label), flush=True)
 
     result = design_space_scan(
         spec, kg_m=float(kg_m), grid=grid, config=config,
         parent_hull=parent_algorithm, parent_form=parent_kwargs,
         progress=None if args.json else progress)
-    print()
-    out_dir = Path(args.out)
+    _pout()
+    out_dir = _path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
     csv_path = out_dir / "feasible_designs.csv"
     rows = result.to_dicts()
@@ -3213,8 +3250,9 @@ def _run_optimize(args) -> None:
                 "cb": r.cb, "stage": r.stage,
                 "reason": " ".join(str(r.reason).split())[:200]})
     chart_path = out_dir / "tradeoff_speed_displacement_gm.png"
+    chart_fn = sys.modules[__name__].write_tradeoff_chart
     chart_written, chart_note = _write_optional_chart(
-        lambda: write_tradeoff_chart(result, chart_path),
+        lambda: chart_fn(result, chart_path),
         chart_path, "scan chart")
     front = [c.to_dict() for c in pareto_front(result.feasible)]
     # the stage-only histogram hides WHY points were refused: 192
@@ -3275,38 +3313,88 @@ def _run_optimize(args) -> None:
     json_path = out_dir / "scan_summary.json"
     json_path.write_text(json.dumps(summary, indent=1), encoding="utf-8")
     if args.json:
-        print(json.dumps(summary, indent=1))
+        _pout(json.dumps(summary, indent=1))
         return
-    print("=" * 64)
-    print(f"OpenHull optimize - {summary['taskbook_id'] or '(task book)'}")
-    print("=" * 64)
-    print(f"candidates         : {len(result.feasible) + len(result.rejected)}"
+    _pout("=" * 64)
+    _pout(f"OpenHull optimize - {summary['taskbook_id'] or '(task book)'}")
+    _pout("=" * 64)
+    _pout(f"candidates         : {len(result.feasible) + len(result.rejected)}"
           f"  (feasible {len(result.feasible)}, refused "
           f"{len(result.rejected)})")
-    print(f"refusal histogram  : {result.rejection_histogram()}")
+    _pout(f"refusal histogram  : {result.rejection_histogram()}")
     if refusal_fields:
-        print(f"refusal by field   : {refusal_fields}")
+        _pout(f"refusal by field   : {refusal_fields}")
     if result.reference_power_kw is None:
-        print("reference power    : unavailable (no feasible design)")
+        _pout("reference power    : unavailable (no feasible design)")
     else:
-        print(f"reference power    : "
+        _pout(f"reference power    : "
               f"{result.reference_power_kw:,.1f} kW delivered")
-    print(f"pareto front       : {len(front)} designs")
+    _pout(f"pareto front       : {len(front)} designs")
     if result.reference_power_kw is not None:
         # per-candidate causes, counted: the population is not
         # single-cause (review 2026-09-24, §3)
-        print(f"off reference axis : {off_axis:>4d} of "
+        _pout(f"off reference axis : {off_axis:>4d} of "
               f"{len(result.feasible)} feasible designs "
               f"(excluded from the Pareto test, not extrapolated)")
         if off_causes:
-            print(f"  why off-axis     : {off_causes}")
-    print(f"outputs            : {csv_path}")
-    print(f"                     {rejected_path}")
+            _pout(f"  why off-axis     : {off_causes}")
+    _pout(f"outputs            : {csv_path}")
+    _pout(f"                     {rejected_path}")
     if chart_written:
-        print(f"                     {chart_written}")
+        _pout(f"                     {chart_written}")
     else:
-        print(f"  note: {chart_note}")
-    print(f"                     {json_path}")
+        _pout(f"  note: {chart_note}")
+    _pout(f"                     {json_path}")
+
+
+_COMMAND_HANDLERS = {
+    "run": _run_run,
+    "optimize": _run_optimize,
+    "check": _run_check,
+    "rao": _run_rao,
+    "hull-register": _run_hull_register,
+    "hull-lines": _run_hull_lines,
+    "hull-attitude": _run_hull_attitude,
+    "hull-iges": _run_hull_iges,
+    "hull-template": _run_hull_template,
+    "hull-model": _run_hull_model,
+    "hull-ffd": _run_hull_ffd,
+    "hull-unfold": _run_hull_unfold,
+    "hull-kn": _run_hull_kn,
+    "hull-compartments": _run_hull_compartments,
+    "hull-loading": _run_hull_loading,
+    "hull-damage": _run_hull_damage,
+    "hull-strength": _run_hull_strength,
+    "gui": _run_gui,
+}
+
+
+def run_captured(
+    argv: list[str], cwd: Path | None = None,
+) -> tuple[int, str, str]:
+    """Run ``main(argv)`` in-process with isolated stdout/stderr/cwd."""
+    out_buf = io.TextIOWrapper(
+        io.BytesIO(), encoding="utf-8", errors="replace", write_through=True)
+    err_buf = io.TextIOWrapper(
+        io.BytesIO(), encoding="utf-8", errors="replace", write_through=True)
+    t_out = _STDOUT_VAR.set(out_buf)
+    t_err = _STDERR_VAR.set(err_buf)
+    t_cwd = _CWD_VAR.set(Path(cwd) if cwd is not None else None)
+    try:
+        try:
+            code = main(list(argv))
+        except SystemExit as exc:
+            code = (exc.code if isinstance(exc.code, int)
+                    else (0 if exc.code is None else 1))
+    finally:
+        _STDOUT_VAR.reset(t_out)
+        _STDERR_VAR.reset(t_err)
+        _CWD_VAR.reset(t_cwd)
+    return (
+        int(code),
+        out_buf.buffer.getvalue().decode("utf-8", errors="replace"),
+        err_buf.buffer.getvalue().decode("utf-8", errors="replace"),
+    )
 
 
 def _package_version() -> str:

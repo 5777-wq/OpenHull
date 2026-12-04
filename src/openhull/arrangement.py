@@ -34,7 +34,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from .spec import SpecValidationError
+from .spec import SpecValidationError, require as _require
 
 __all__ = [
     "Compartment",
@@ -56,12 +56,6 @@ _CITATION = (
     "declared preliminary GA defaults (module docstring); task-book "
     "arrangement block overrides everything — no calculation input"
 )
-
-
-def _require(condition: bool, field: str, value: Any, constraint: str,
-             reason: str) -> None:
-    if not condition:
-        raise SpecValidationError(field, value, constraint, reason)
 
 
 @dataclass(frozen=True)
