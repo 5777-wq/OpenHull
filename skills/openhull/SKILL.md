@@ -11,9 +11,18 @@ Lackenby 变换）→ 静水力 → 大倾角稳性与 IMO IS Code 2.2/2.3 衡�
 艾亚阻力与 Holtrop 推进因子 → B 系列螺旋桨设计 → 耐波性（书内公式 + 可选
 capytaine RAO）→ Kwon 失速估算 → 总布置简图（DXF）→ 中文设计报告。
 
+**v1.12.0 起（2.0 蓝图 Stage 0–4 全部落地）**，同一套内核还提供：多片
+3D 船体内核与 IGES 读写（`hull-*` 句柄工具）、舱室/液容测深表、标准装载
+工况、确定性破舱稳性、总纵强度（IACS/CCS 规则波浪弯矩）、KN 交叉曲线、
+操纵性 K/T、Mercier–Savitsky 过渡艇阻力、Catmull-Clark 折角细分建模、
+ISO 三视图 DXF/矢量 SVG/PDF 出图、水密 CFD STL 批导出、教材级计算书
+（`calcbook`，Markdown/HTML/LaTeX）、**IMO 能效三件套（EEDI / EEXI / CII
+评级，`energy-efficiency`）**，以及离线本地 Web 工作台（`openhull gui`，
+3D 船体 + 教学五关）。
+
 **核心纪律（解释结果时必须遵守）**：每个数字都溯源到公式白名单；工具遇到
-不适用域会"声明式跳过/拒绝"，绝不编数；谐摇区或衡准是否否决方案属于船舶
-工程师的专业判断——工具只报告，不替用户拍板。
+不适用域会"声明式跳过/拒绝"，绝不编数；谐摇区、衡准或能效是否否决方案
+属于船舶工程师的专业判断——工具只报告，不替用户拍板。
 
 项目主页：https://openhull.pages.dev/ ·
 文档站：https://5777-wq.github.io/OpenHull/ ·
@@ -22,17 +31,20 @@ capytaine RAO）→ Kwon 失速估算 → 总布置简图（DXF）→ 中文设�
 ## 第一步：安装（一条命令）
 
 ```bash
-UV_DEFAULT_INDEX=https://pypi.org/simple   uv tool install "git+https://github.com/5777-wq/OpenHull@v1.8.0"
+UV_DEFAULT_INDEX=https://pypi.org/simple   uv tool install "git+https://github.com/5777-wq/OpenHull@v1.12.0"
 # 没有 uv 时：
-pip install "git+https://github.com/5777-wq/OpenHull@v1.8.0"
+pip install "git+https://github.com/5777-wq/OpenHull@v1.12.0"
 ```
 
-**MCP 形态**（v1.7.0 起；v1.8.0 起任务书可选母型，见 `hull_form.parent`）：若所在 harness 支持 MCP（Codex、ZCode、
-Claude、DeepSeek 等），可加 `--extra mcp` 安装，再把 `openhull-mcp`
-注册为 stdio 服务器（配置片段见仓库 `docs/mcp.md`）——工具名
-`openhull_check / openhull_run / openhull_optimize / openhull_rao /
-openhull_version`，资源 `openhull://taskbook-template`。注册后本章
-其余内容（任务书格式、纪律、解读规则）同样适用于 MCP 工具的返回值。
+**MCP 形态**（v1.7.0 起，v1.12.0 工具面 23 项）：若所在 harness 支持
+MCP（Codex、ZCode、Claude、DeepSeek 等），可加 `--extra mcp` 安装，
+再把 `openhull-mcp` 注册为 stdio 服务器（配置片段见仓库 `docs/mcp.md`）
+——工具名 `openhull_check / openhull_run / openhull_optimize /
+openhull_rao / openhull_version / openhull_calcbook /
+openhull_energy_efficiency` 与全部 `openhull_hull_*` 句柄工具
+（注册/型线/浮态/IGES/模板/模型/FFD/展开/KN/装载/破舱/强度/STL/细分），
+资源 `openhull://taskbook-template`。注册后本章其余内容（任务书格式、
+纪律、解读规则）同样适用于 MCP 工具的返回值。
 
 **主命令自带官方源覆盖**：`uv tool install` 会按本机配置的镜像源解析
 依赖，而部分国内镜像对个别 wheel 返回 403（已在真机复现）；显式指定
@@ -49,11 +61,11 @@ openhull`，删残留 `%APPDATA%\uv\tools\openhull`（含 `.lock`）再装，
 从 Release 页取 `openhull-vX.Y.Z.tar.gz` 解压后
 `uv tool install <本地目录>`。
 
-**锁定版本安装**（`@v1.6.0`）：可复现、可审计；需要跟踪最新修复时
+**锁定版本安装**（`@v1.12.0`）：可复现、可审计；需要跟踪最新修复时
 换成 `@main` 或具体 commit。安装后验证：
 
 ```bash
-openhull --version        # 应输出 openhull 1.6.0
+openhull --version        # 应输出 openhull 1.12.0
 ```
 
 耐波性 RAO 是可选扩展（capytaine），主流程不需要；需要时：
@@ -147,6 +159,23 @@ openhull optimize 任务书.yaml --out optimize_out
 
 # 零航速 RAO（需 [seakeeping] 扩展）
 openhull rao 任务书.yaml --periods 6,8,12,16,20
+
+# IMO 能效三件套（EEDI/EEXI vs 规范限值 + 年度 CII 评级）
+openhull energy-efficiency --ship-type bulk_carrier --capacity-dwt 45000 \
+  --v-ref-kn 14 --mcr-kw 9000 --sfc-g-per-kwh 175 --fuel hfo \
+  --auxiliary-kw 250 --annual-fuel-t 5000 --annual-distance-nm 60000
+
+# 教材级计算书（Markdown / 离线 HTML / LaTeX，带逐步溯源）
+openhull calcbook 任务书.yaml --out 计算书.md
+
+# 本地 3D 工作台（离线，浏览器打开；教学五关 + 实时联动）
+openhull gui
+
+# 多片船体 / 细分 / 出图（句柄工具，仅列入口；完整清单见 docs/mcp.md）
+openhull hull-register 型值.csv --hull-id MYSHIP
+openhull hull-lines MYSHIP --cad-dxf lines.dxf --pdf lines.pdf
+openhull hull-stl MYSHIP --out hull.stl
+openhull hull-subdiv --preset subdiv_bulbous --pdf bulb.pdf --stl bulb.stl
 ```
 
 **机器可读字段的嵌套路径速查**（--json 时别按顶层找）：
@@ -176,6 +205,12 @@ feasibility_hint`（可行域提示）；`seakeeping.speed_loss`（Kwon，域外
   Kwon 波浪失速（库层已白名单化并测试）；**出数域有限**（Cb/Fr 越界
   即诚实拒绝，肥大低速船常在域外），拒绝时如实转述。未提供海况时
   报告明示"所有功率均为静水值"。
+- `energy: {engine_mcr_kw, engine_sfc_g_per_kwh, fuel, auxiliary_kw,
+  annual_fuel_t, annual_distance_nm, cii_year}` —— v1.12.0 起接入
+  IMO EEDI/EEXI/CII。**不填则 run 输出与报告和 v1.11 完全一致**；
+  填了但缺必需字段按输入错误拒绝并点名缺项；GT 口径船型、
+  2027–2030 CII、未转录船型的削减率、柴电/汽轮机/混合推进与双燃料
+  按声明式跳过/拒绝。给齐年度油耗与航程才出 CII 评级。
 
 ## 第四步：把结果讲给用户
 
@@ -198,7 +233,7 @@ feasibility_hint`（可行域提示）；`seakeeping.speed_loss`（Kwon，域外
   出数域有限（Cb/Fr 越界**诚实拒绝**，肥大低速船常在域外），拒绝时
   如实转述原因；未给海况时报告明示所有功率均为**静水**值；
 - "这个数靠谱吗？" → 指路验证记录：公开基准船（JBC / DTMB 1712 /
-  NMRI MP687）+ 书内算例 + 全量测试（当前 448 项；未装 seakeeping
+  NMRI MP687）+ 书内算例 + 全量测试（当前 **859 项**；未装 seakeeping
   可选扩展时个别用例自动跳过），见仓库 VALIDATION.md；
 - "任务书里的 length_waterline_m 影响功率吗？" → 分两处说清：单船
   `run` 一次运行一个水线值（任务书声明了就用声明的，否则 Ayre 标准
@@ -218,9 +253,22 @@ feasibility_hint`（可行域提示）；`seakeeping.speed_loss`（Kwon，域外
   守卫带够不到的吃水会被拒绝并给出带端点数字，如实转述该拒绝。提示值
   出带时说明该吃水下统计链路不自洽，不要自行外推；
 - "能不能算 XX 船型/XX 衡准？" → 先查仓库 AGENTS.md §5 白名单与 §7 红线：
-  白名单外的方法不能实现，如实说明并建议走 Issue 提案流程；**船型
-  同理**——当前只校准了散货船（Series 60 母型 + 分项立方重量），
-  任务书写 tanker/container 等会被拒绝并说明原因，不要绕过或手改；
+  白名单外的方法不能实现，如实说明并建议走 Issue 提案流程。**船型**：
+  `run` 链当前只接受散货船（`ship_type: bulk_carrier`，唯一已校准的
+  重量平衡链；其他值会被拒绝并说明原因）；多船型统计（24 类，
+  `ship_types.py` / `hull-template`）只提供主尺度建议，不替换重量链。
+  能效模块的船型映射覆盖 MARPOL 类别（供 CII 参考线），但 required
+  EEDI/EEXI 的削减率 v1 只转录了散货船行，其他船型会声明式拒绝；
+- "能效过不过 EEDI / EEXI / CII？" → v1.12.0 起用 `energy-efficiency`
+  子命令或任务书 `energy:` 块：EEDI/EEXI 共用一份公式骨架
+  （MEPC.364(79) / MEPC.350(78)），规范限值取 MARPOL 附则六
+  Reg 24/25；CII 出 attained/required 与 A–E 评级（G1–G4，Z 2023-26 =
+  5/7/9/11%）。系数表全部转录自 IMO 决议原文。**声明式拒绝**：GT 口径
+  船型（无 GT 链）、2027–2030 的 CII（Z 未定）、未转录船型的削减率、
+  柴电/汽轮机/混合推进、双燃料——如实转述，不要换方法硬凑；
+- "怎么出图纸/计算书？" → 出图：`hull-lines <handle> --cad-dxf/--svg/
+  --pdf`（ISO 三视图，11 张以内秒级）；计算书：`openhull calcbook
+  任务书.yaml`（Markdown/HTML/LaTeX，每步带公式与代入值）；
 - "能交叉验证阻力吗？" → v1.9.0 起**双阻力法可选**：任务书键
   `performance.resistance_method` 选 `ayre`（默认，链条与 v1.8 逐字节
   一致）或 `holtrop_mennen`（`openhull.holtrop.holtrop_mennen_power`，
