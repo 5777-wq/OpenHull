@@ -4,10 +4,12 @@
 
 **Design the shell that carries it all.**
 
-面向 AI、白盒可溯源的开源船舶与海洋工程工具链（v1.11.0 已发布，正演进至
-OpenHull 2.0 教学/工程双模式全能平台）：写一份任务书，自动完成主尺度、
-静水力、IS Code 稳性、阻力与推进、螺旋桨设计、耐波性、失速估算、B 样条曲面
-与 IGES/DXF 导出，直到中文设计报告；**每个数字都能溯源到公式白名单**。
+面向 AI、白盒可溯源的开源船舶与海洋工程工具链（**v1.12.0：OpenHull
+2.0 蓝图 Stage 0–4 已全部落地**——教学/工程双模式全能平台）：写一份
+任务书，自动完成主尺度、静水力、IS Code 稳性、舱室与破舱、总纵强度、
+阻力与推进、螺旋桨设计、耐波性、操纵性、EEDI/EEXI/CII 能效、
+B 样条与细分船型、IGES/DXF/SVG/PDF 出图，直到中文设计报告与
+教材级计算书；**每个数字都能溯源到公式白名单**。
 
 [![tests](https://github.com/5777-wq/OpenHull/actions/workflows/tests.yml/badge.svg)](https://github.com/5777-wq/OpenHull/actions/workflows/tests.yml)
 [![release](https://img.shields.io/github/v/release/5777-wq/OpenHull)](https://github.com/5777-wq/OpenHull/releases)
@@ -47,7 +49,7 @@ OpenHull 2.0 教学/工程双模式全能平台）：写一份任务书，自动
 安装命令行工具（锁定发布标签，可复现、可审计）：
 
 ```bash
-uv tool install "git+https://github.com/5777-wq/OpenHull@v1.11.0"
+uv tool install "git+https://github.com/5777-wq/OpenHull@v1.12.0"
 ```
 
 跑通仓库自带的旗舰示例（JBC 基准船锚定的 15 万载重吨级 Capesize
@@ -137,10 +139,10 @@ harness 的配置片段见 [docs/mcp.md](docs/mcp.md)，2.0 协议契约见
 
 ## 走向 OpenHull 2.0（双模式与本地 3D 工作台）
 
-OpenHull 正在从 v1.11.0 演化为覆盖教学与生产全周期的 **AI 原生
-船舶工程平台**——同一套确定性内核驱动 `MCP + CLI + 离线本地 Web
-GUI（openhull gui）`，并支持 **教学/实训模式（从零学会造船）** 与
-**工程/生产模式**。详见：
+OpenHull v1.12.0 已把 2.0 蓝图的 Stage 0–4 全部落地，成为覆盖教学与
+生产全周期的 **AI 原生船舶工程平台**——同一套确定性内核驱动
+`MCP + CLI + 离线本地 Web GUI（openhull gui）`，并支持
+**教学/实训模式（从零学会造船）** 与 **工程/生产模式**。详见：
 
 - [ROADMAP.md](ROADMAP.md) — Stage 0–4 分阶段路线图与商业能力对标总表
 - [ARCHITECTURE.md](ARCHITECTURE.md) — 五层架构、`HullModel` 多片 3D 内核、Workspace 句柄与 `AuditTrace` 设计契约
@@ -173,7 +175,7 @@ GUI（openhull gui）`，并支持 **教学/实训模式（从零学会造船）
   author       = {5777-wq},
   title        = {OpenHull: agent-orchestrated parametric ship
                   preliminary design},
-  version      = {1.11.0},
+  version      = {1.12.0},
   year         = {2026},
   url          = {https://github.com/5777-wq/OpenHull}
 }

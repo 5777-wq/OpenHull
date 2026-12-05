@@ -6,7 +6,7 @@ OpenHull treats **Agent Experience (AX)** as a first-class design constraint. Ra
 
 ---
 
-## Part I · Implemented MCP Surface (`v1.7.0–v1.11.0`)
+## Part I · Implemented MCP Surface (`v1.7.0–v1.12.0`)
 
 Currently implemented in [`src/openhull/mcp_server.py`](../src/openhull/mcp_server.py) as a lazy-optional `openhull[mcp]` stdio server wrapping `python -m openhull.cli` in isolated UTF-8 subprocesses:
 

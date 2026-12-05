@@ -22,14 +22,14 @@ Workspace 句柄、`teaching`/`engineering` 双模式及本地 GUI 热同步规�
 
 ```bash
 # 方式一：uv tool（推荐，自动管理环境）
-uv tool install "git+https://github.com/5777-wq/OpenHull@v1.11.0" --extra mcp
+uv tool install "git+https://github.com/5777-wq/OpenHull@v1.12.0" --extra mcp
 
 # 方式二：pip
-pip install "openhull[mcp] @ git+https://github.com/5777-wq/OpenHull@v1.11.0"
+pip install "openhull[mcp] @ git+https://github.com/5777-wq/OpenHull@v1.12.0"
 ```
 
 装完验证：`where openhull-mcp`（Windows）或 `which openhull-mcp`
-（Linux/macOS）能找到命令即可；`openhull --version` 显示 1.11.0。
+（Linux/macOS）能找到命令即可；`openhull --version` 显示 1.12.0。
 （`openhull-mcp` 本身没有 `--help`——它启动后直接进入 stdio 服务，
 由 harness 负责拉起。）
 
@@ -129,10 +129,8 @@ Claude Desktop 相同的 JSON（字段名以该 harness 文档为准；stdio +
 > `openhull_hull_stl` / `openhull_mercier_savitsky` /
 > `openhull_manoeuvring` / `openhull_hull_subdiv` 与
 > `openhull_energy_efficiency`
-> （工具面已扩至 **23** 项）**尚未随
-> v1.11.0 发布**——照上面安装命令装 `@v1.11.0` 的环境里没有它们；要用请
-> 从 `@main` 源码安装（`uv tool install "git+...@main" --extra mcp`），
-> 或等下一个发布标签。
+> （工具面 **23** 项）**自 v1.12.0 起随版发布**——照上面安装命令装
+> `@v1.12.0` 即全部可用。
 
 另有一个资源 `openhull://taskbook-template`：JBC 锚定的任务书模板，
 每个数量带溯源标签（[NMRI]/[DERIV]/[ASSUMED]）。

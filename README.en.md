@@ -190,7 +190,7 @@ If OpenHull contributes to your research, please cite it via
   author       = {5777-wq},
   title        = {OpenHull: agent-orchestrated parametric ship
                   preliminary design},
-  version      = {1.11.0},
+  version      = {1.12.0},
   year         = {2026},
   url          = {https://github.com/5777-wq/OpenHull}
 }

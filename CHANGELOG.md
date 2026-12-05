@@ -4,13 +4,65 @@ All notable changes to OpenHull are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/); versioning
 is semantic (MAJOR.MINOR.PATCH).
 
-## [Unreleased]
+## [1.12.0] - 2026-12-05
+
+The 2.0 blueprint's Stage 0–4 all land in this release: the project
+moves from a single-hull bulk-carrier chain to a shared-workspace,
+multi-type, multi-patch platform with a local workbench, engineering
+deeper water and a teaching academy — plus the IMO energy-efficiency
+indices.
 
 ### Added
 
+- **Stage 0 — cleanroom governance** — trimmed-waterplane attitude
+  module reworked against a box/wedge analytic anchor set; vocabulary
+  neutralised to classical computational-geometry sources.
+- **Stage 1 — shared workspace, dual-mode surfaces, local web GUI** —
+  a `hull_id` ledger with SSE hot refresh, `mode="teaching" |
+  "engineering"` on CLI and MCP, and an offline Three.js workbench
+  (3D hull, 2D three-view lines, hydrostatic/stability panels,
+  one-click single-file HTML 3D snapshot).
+- **Stage 2 — multi-patch 3D hull kernel** — `HullModel` (NURBS
+  patches, chines, mirror, backward-compatible with `OffsetsTable`);
+  C1 importers (non-uniform CSV/JSON/TXT, scattered station points,
+  multi-patch IGES-128); C2 sparse least-squares B-spline fitting; C3
+  B-spline FFD deformation; C6 parametric templates for six hull
+  families; 24-type principal-dimension statistics with
+  owner-approved textbook sources; hard-chine plate unfolding;
+  multi-patch seam diagnosis, T-junction splitting, zipper stitching,
+  planar capping and unstructured mesh slicing.
+- **Stage 3 — engineering deeper water** — B2 arbitrary floating
+  attitude (draft + trim + heel, dual-path cross-check); true 3D
+  compartments, capacity and sounding tables; standard loading
+  conditions with corrected initial stability; deterministic damage
+  stability by the lost-buoyancy method with the book's damage
+  criteria; hull-girder longitudinal strength (still-water integrals,
+  IACS/CCS rule wave bending, midship-section modulus checks); KN
+  cross curves; Mercier-Savitsky transition-craft resistance from the
+  1973 primary source; Nomoto K/T manoeuvrability (derivatives forward
+  chain, measured inverse chain, explicit refusal for dimensions
+  alone); watertight CFD STL batch export with parametric
+  Cb/LCB/scale variants; ISO A3/A2/A1 multi-view CAD lines layout
+  (12 layers, vector SVG, native vector PDF, optional ODA/AutoCAD
+  DWG bridge).
+- **Stage 4 — teaching academy and calculation book** — a unified
+  `AuditTrace` and `openhull calcbook` engine (Markdown / offline
+  standalone HTML / LaTeX, step-level JSON); the GUI teaching academy
+  (five guided levels, 3D↔2D linked highlighting, KG capsize
+  sandbox, term cards); five curriculum lab packs under
+  `examples/curriculum/` and the public `BENCHMARKS.md` scoreboard.
+- **Catmull-Clark crease subdivision kernel** — `subdiv_hull.py`
+  implements DeRose-Kass-Truong crease rules in a cleanroom,
+  port/starboard mirror watertight, with discrete Gaussian curvature
+  and Laplacian fairness metrics, three presets (`subdiv_chine`,
+  `subdiv_bulbous`, `subdiv_barge`) and a `hull-subdiv` CLI/MCP
+  entry that delivers vector PDF/DXF/SVG and watertight STL directly.
+- **Local workbench upgrades** — file import (grid CSV, scattered TXT,
+  multi-patch IGES, subdiv JSON), in-viewport control-net sculpting,
+  curvature-fairness heat map, and one-click PDF/DXF/SVG/STL export.
 - **IMO energy efficiency (`openhull.energy_efficiency` /
-  `openhull energy-efficiency` / MCP `openhull_energy_efficiency`) —
-  2026-12-05.**  EEDI and EEXI attained-vs-required values
+  `openhull energy-efficiency` / MCP `openhull_energy_efficiency`)** —
+  EEDI and EEXI attained-vs-required values
   (MEPC.364(79) §2.1 and MEPC.350(78) §2.1; the two guidelines share
   one formula skeleton, so a single kernel serves both) plus the
   annual CII A–E rating (MEPC.352(78) G1, MEPC.353(78) G2,
@@ -20,15 +72,35 @@ is semantic (MAJOR.MINOR.PATCH).
   factors, Z factors 2023–2026, dd rating vectors — was transcribed
   from the seven IMO resolution PDFs (downloaded from the official
   IMO CDN on 2026-12-05, page anchors quoted in the AGENTS.md §5
-  entry) and whitelisted in
-  AGENTS.md §5 before implementation.  Declared refusals: GT-capacity
-  ship types (no GT chain), CII for 2027–2030 (Z not yet set by the
-  Organization), required EEDI/EEXI for ship types whose Reg 24/25
-  rows are not transcribed, diesel-electric/turbine/hybrid
-  arrangements, dual-fuel f_DFgas.  The task book takes an optional
-  `energy:` block (MCR, SFC, fuel, auxiliary power, annual fuel and
-  distance); without it the run payload and the report are identical
-  to v1.11.0.  MCP tool surface: 23 tools.
+  entry) and whitelisted in AGENTS.md §5 before implementation.
+  Declared refusals: GT-capacity ship types (no GT chain), CII for
+  2027–2030 (Z not yet set by the Organization), required EEDI/EEXI
+  for ship types whose Reg 24/25 rows are not transcribed,
+  diesel-electric/turbine/hybrid arrangements, dual-fuel f_DFgas.
+  The task book takes an optional `energy:` block (MCR, SFC, fuel,
+  auxiliary power, annual fuel and distance); without it the run
+  payload and the report are identical to v1.11.0.  MCP tool
+  surface: 23 tools.
+
+### Changed
+
+- Core performance: lazy module loading, in-process MCP CLI dispatch
+  and smoother GUI rendering.
+- The MCP tool surface grows from 5 to 23 tools across the four
+  stages (hull handles, templates, models, FFD, unfolding, KN,
+  loading, damage, strength, STL, transition resistance,
+  manoeuvrability, subdivision, calculation book, energy efficiency).
+
+### Fixed
+
+- Blueprint overlaps, legend collisions and the offsets band on
+  A3/A2/A1 sheets; bulbous-bow profile and multi-island station deck
+  lines now close cleanly (150 dpi visual verification on four
+  sheets).
+- Eight review findings across Stage 2/3, each reproduced before the
+  fix (mirror volume, mesh grid shape, draft exponent transcription,
+  fake developability, beam shrinkage, keel-line semantics,
+  zero-width waterplane guard, MCP write sentinels).
 
 ## [1.11.0] - 2026-10-12
 
