@@ -232,6 +232,76 @@ def _section_seakeeping(sk: dict | None, summary: dict) -> list[str]:
     return lines
 
 
+def _section_energy(en: dict | None) -> list[str]:
+    """Energy-efficiency section (only rendered when the energy: block ran)."""
+    if not en:
+        return []
+    if en.get("skipped"):
+        return [
+            "- 能效段**声明式跳过**——"
+            f"{' '.join(str(en.get('reason')).split())}",
+            "",
+        ]
+    lines = [
+        f"- 船型族：{en['ship_type_family']}；"
+        f"Capacity（载重量）= {_fmt(en['capacity_t'], 0)} t；"
+        f"参考航速 V_ref = {_fmt(en['v_ref_kn'], 2)} kn",
+    ]
+    for key, name, unit in (
+        ("eedi", "EEDI（新船能效设计指数）", "g/(t·nm)"),
+        ("eexi", "EEXI（现有船能效指数）", "g/(t·nm)"),
+    ):
+        block = en.get(key) or {}
+        if block.get("skipped"):
+            lines.append(
+                f"- {name}：**声明式拒绝**——"
+                f"{' '.join(str(block.get('reason')).split())}")
+            continue
+        verdict = "**不满足**" if block.get("compliant") is False else "满足"
+        lines.append(
+            f"- {name}：attained {_fmt(block['attained_g_per_t_nm'], 3)} vs "
+            f"required {_fmt(block['required_g_per_t_nm'], 3)} {unit}"
+            f"（削减率 {_fmt(block['reduction_percent'], 0)}%，"
+            f"参考线 {_fmt(block['reference_line_g_per_t_nm'], 3)}）→ "
+            f"{verdict}")
+    cii_block = en.get("cii")
+    if cii_block and not cii_block.get("skipped"):
+        b = cii_block["boundaries"]
+        lines.append(
+            f"- CII（营运碳强度，{cii_block['year']} 年）：attained "
+            f"{_fmt(cii_block['attained_g_per_dwt_nm'], 3)} vs required "
+            f"{_fmt(cii_block['required_g_per_dwt_nm'], 3)} g/(dwt·nm)"
+            f"（Z = {_fmt(cii_block['z_percent'], 0)}%，参考线 "
+            f"{_fmt(cii_block['reference_line_g_per_dwt_nm'], 3)}），"
+            f"评级 **{cii_block['rating']}**"
+            f"（A/B 边界 {_fmt(b['superior'], 3)}、B/C "
+            f"{_fmt(b['lower'], 3)}、C/D {_fmt(b['upper'], 3)}、D/E "
+            f"{_fmt(b['inferior'], 3)}）")
+    elif cii_block and cii_block.get("skipped"):
+        lines.append(
+            "- CII：**声明式拒绝**——"
+            f"{' '.join(str(cii_block.get('reason')).split())}")
+    else:
+        lines.append(
+            "- CII：任务书未提供年度燃油量与年度航程"
+            "（`energy.annual_fuel_t` / `annual_distance_nm`），未运行；"
+            "EEDI/EEXI 是设计值，与营运碳强度是两本账。")
+    eedi_decl = (en.get("eedi") or {}).get("declarations") or {}
+    cii_decl = (cii_block or {}).get("declarations") or {}
+    lines += [
+        "",
+        f"> 口径声明：P_ME 取 75% MCR（"
+        f"{'EEXI 另按 min(83% MCR_lim, 75% MCR)' if (en.get('eexi') or {}).get('declarations', {}).get('mcr_lim_kw') else '无功率限制器'}）；"
+        f"C_F 取 MEPC.364(79) §2.2.1 表值 "
+        f"{_fmt(eedi_decl.get('c_f', cii_decl.get('c_f')), 3)}；"
+        f"修正因子 f_j/f_i/f_c/f_l/f_w/f_m 均取 1.0（未计修正）；"
+        f"双燃料未建模。指数与判定由本报告如实给出，"
+        f"是否据此调整设计属设计者的专业判断。",
+        "",
+    ]
+    return lines
+
+
 def write_report_md(summary: dict, path, chart_path: str | None = None,
                     arrangement_summary: dict | None = None) -> Path:
     """Render the summary dict into a Chinese Markdown report."""
@@ -421,8 +491,13 @@ def write_report_md(summary: dict, path, chart_path: str | None = None,
     lines += ["## 6. 耐波性初估（第一级，书内公式）", ""]
     lines += _section_seakeeping(summary.get("seakeeping"), summary)
 
+    energy_section = _section_energy(summary.get("energy"))
+    if energy_section:
+        lines += ["## 7. 能效（IMO EEDI / EEXI / CII）", ""]
+        lines += energy_section
+
     if arrangement_summary:
-        lines += ["## 7. 总布置简图（声明式分舱）", "",
+        lines += [f"## {8 if energy_section else 7}. 总布置简图（声明式分舱）", "",
                   f"- 分舱来源：{arrangement_summary['source']}；"
                   f"双层底高 {_fmt(arrangement_summary['double_bottom_top_m'], 2)} m",
                   "- 舱室一览：", "",

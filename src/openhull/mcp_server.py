@@ -70,6 +70,7 @@ __all__ = [
     "tool_hull_subdiv",
     "tool_hull_template",
     "tool_hull_unfold",
+    "tool_energy_efficiency",
     "tool_manoeuvring",
     "tool_mercier_savitsky",
     "tool_optimize",
@@ -1164,6 +1165,48 @@ def tool_manoeuvring(
     return _payload(run)
 
 
+def tool_energy_efficiency(
+    ship_type: str,
+    capacity_dwt_t: float,
+    v_ref_kn: float,
+    mcr_kw: float,
+    sfc_g_per_kwh: float,
+    fuel: str,
+    auxiliary_kw: float = 0.0,
+    auxiliary_sfc_g_per_kwh: float | None = None,
+    mcr_lim_kw: float | None = None,
+    phase: int = 3,
+    annual_fuel_t: float | None = None,
+    annual_distance_nm: float | None = None,
+    cii_year: int = 2025,
+    timeout_s: int = _DEFAULT_TIMEOUT_S["hull"],
+) -> str:
+    """IMO EEDI/EEXI attained vs required and the annual CII A-E rating."""
+    argv = [
+        "energy-efficiency",
+        "--ship-type", ship_type,
+        "--capacity-dwt", str(capacity_dwt_t),
+        "--v-ref-kn", str(v_ref_kn),
+        "--mcr-kw", str(mcr_kw),
+        "--sfc-g-per-kwh", str(sfc_g_per_kwh),
+        "--fuel", fuel,
+        "--auxiliary-kw", str(auxiliary_kw),
+        "--phase", str(phase),
+        "--cii-year", str(cii_year),
+    ]
+    if auxiliary_sfc_g_per_kwh is not None:
+        argv += ["--auxiliary-sfc-g-per-kwh", str(auxiliary_sfc_g_per_kwh)]
+    if mcr_lim_kw is not None:
+        argv += ["--mcr-lim-kw", str(mcr_lim_kw)]
+    if annual_fuel_t is not None:
+        argv += ["--annual-fuel-t", str(annual_fuel_t)]
+    if annual_distance_nm is not None:
+        argv += ["--annual-distance-nm", str(annual_distance_nm)]
+    with tempfile.TemporaryDirectory(prefix="openhull_mcp_en_") as tmp:
+        run = _run_cli(argv, cwd=Path(tmp), timeout_s=timeout_s)
+    return _payload(run)
+
+
 def tool_hull_subdiv(
     control_net_yaml: str = "",
     preset: str = "",
@@ -1302,7 +1345,10 @@ def build_server():
             "variant batch); openhull_mercier_savitsky evaluates pre-planing "
             "transom craft resistance; openhull_manoeuvring computes Nomoto "
             "K/T indices from measured trials or 10 derivatives (explicitly "
-            "refusing L/B/T alone); openhull_calcbook exports structured "
+            "refusing L/B/T alone); openhull_energy_efficiency computes the "
+            "IMO EEDI/EEXI attained-vs-required values and the annual CII "
+            "A-E rating (MEPC.364(79)/350(78)/352-354(78)/338(76) and "
+            "MARPOL Annex VI Reg 24/25/28); openhull_calcbook exports structured "
             "engineering calculation books with step-by-step audit traces; "
             "openhull_hull_subdiv builds DELFTship-style crease-weighted "
             "Catmull-Clark subdivision hulls (subdiv_chine, subdiv_bulbous, "
@@ -1341,6 +1387,7 @@ def build_server():
         (tool_hull_strength, "openhull_hull_strength"),
         (tool_mercier_savitsky, "openhull_mercier_savitsky"),
         (tool_manoeuvring, "openhull_manoeuvring"),
+        (tool_energy_efficiency, "openhull_energy_efficiency"),
     ):
         mcp.tool(name=name)(fn)
     mcp.resource("openhull://taskbook-template")(taskbook_template_text)

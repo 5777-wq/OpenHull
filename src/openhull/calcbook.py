@@ -577,6 +577,175 @@ def _trace_propulsion(s: dict[str, Any], out: list[AuditTraceStep]) -> None:
         ))
 
 
+def _trace_energy(s: dict[str, Any], out: list[AuditTraceStep]) -> None:
+    """IMO energy-efficiency traces (EEDI / EEXI / CII, 2026-12-05)."""
+    en = s.get("energy")
+    section = "7. 能效（IMO EEDI / EEXI / CII）"
+    if en is not None and en.get("skipped"):
+        out.append(AuditTraceStep(
+            step_id="energy.imo_indices",
+            section=section,
+            title="IMO EEDI / EEXI / CII（声明式跳过）",
+            algorithm_id="applicable_guard",
+            whitelist_ref="AGENTS.md §5 — MARPOL Annex VI 船型类别；§6 guards",
+            formula_latex=(
+                r"\mathrm{index} = \frac{(\prod f_j)\,P_{ME}\,C_{FME}\,SFC_{ME}"
+                r" + P_{AE}\,C_{FAE}\,SFC_{AE}}"
+                r"{f_i\,f_c\,f_l\,Capacity\,f_w\,V_{ref}\,f_m}"),
+            substitution=" ".join(str(en.get("reason")).split()),
+            inputs={},
+            result={"value": None, "unit": "-"},
+            guard_status={"in_range": False, "status": "SKIPPED",
+                          "band": "ship type outside MARPOL Annex VI"},
+            teaching_note=(
+                "能效规范只覆盖 MARPOL 附则六的船型类别；类别之外的船"
+                "（拖船、驳船、工作船等）没有 required 值，工具如实跳过。"),
+        ))
+        return
+    if en is None:
+        out.append(AuditTraceStep(
+            step_id="energy.imo_indices",
+            section=section,
+            title="IMO EEDI / EEXI / CII",
+            algorithm_id="unrequested",
+            whitelist_ref=(
+                "AGENTS.md §5 — MEPC.364(79) / MEPC.350(78) / "
+                "MEPC.352(78) / MEPC.353(78) / MEPC.354(78) / "
+                "MEPC.338(76); MARPOL Annex VI Reg 24/25/28"),
+            formula_latex=(
+                r"\mathrm{EEDI} = \frac{(\prod f_j)\,P_{ME}\,C_{FME}\,SFC_{ME}"
+                r" + P_{AE}\,C_{FAE}\,SFC_{AE}}"
+                r"{f_i\,f_c\,f_l\,Capacity\,f_w\,V_{ref}\,f_m}"),
+            substitution="未请求：任务书未包含 energy 块。",
+            inputs={},
+            result={"value": None, "unit": "g/(t·nm)"},
+            guard_status={"in_range": False, "status": "SKIPPED",
+                          "band": "optional energy block"},
+            teaching_note=(
+                "能效指数把'烧多少油、跑多远、装多少货'合成一个强度指标；"
+                "给出主机 MCR、SFC、燃料与年度航程后自动计算 EEDI/EEXI 对"
+                "规范限值的余量，以及营运碳强度 CII 的 A-E 评级。"),
+        ))
+        return
+
+    common_prefix = (
+        "AGENTS.md §5 — MEPC.364(79) §2.1 / MEPC.350(78) §2.1; "
+        "MARPOL Annex VI Reg 24 (X) / Reg 25 (Y)")
+    formula = (
+        r"\mathrm{index} = \frac{(\prod f_j)\,P_{ME}\,C_{FME}\,SFC_{ME}"
+        r" + P_{AE}\,C_{FAE}\,SFC_{AE}}"
+        r"{f_i\,f_c\,f_l\,Capacity\,f_w\,V_{ref}\,f_m}")
+    for key, name in (("eedi", "EEDI"), ("eexi", "EEXI")):
+        block = en.get(key) or {}
+        if block.get("skipped"):
+            out.append(AuditTraceStep(
+                step_id=f"energy.{key}",
+                section=section,
+                title=f"{name} 声明式拒绝",
+                algorithm_id="applicable_guard",
+                whitelist_ref=common_prefix + " & §6 guards",
+                formula_latex=formula,
+                substitution=" ".join(str(block.get("reason")).split()),
+                inputs={"capacity_t": en.get("capacity_t"),
+                        "v_ref_kn": en.get("v_ref_kn")},
+                result={"value": None, "unit": "g/(t·nm)"},
+                guard_status={"in_range": False, "status": "SKIPPED",
+                              "band": "declared refusal"},
+                teaching_note=(
+                    "出适用带或规范未覆盖时，工具给拒绝理由而不是编造一个"
+                    "看似合理的指数。"),
+            ))
+            continue
+        out.append(AuditTraceStep(
+            step_id=f"energy.{key}",
+            section=section,
+            title=f"{name}：attained vs required（{block.get('label')}）",
+            algorithm_id=f"imo_{key}_mePC",
+            whitelist_ref=common_prefix,
+            formula_latex=formula,
+            substitution=(
+                f"P_ME = {block['declarations']['p_me_kw']:,.1f} kW"
+                f"（{block['declarations']['p_me_rule']}）；"
+                f"C_F = {block['declarations']['c_f']:.3f}；"
+                f"attained = {block['attained_g_per_t_nm']:.3f} vs "
+                f"required = {block['required_g_per_t_nm']:.3f} g/(t·nm)"
+                f"（削减率 {block['reduction_percent']:.0f}%，"
+                f"参考线 {block['reference_line_g_per_t_nm']:.3f}）"),
+            inputs={
+                "capacity_t": en.get("capacity_t"),
+                "v_ref_kn": en.get("v_ref_kn"),
+                "fuel": block["declarations"].get("fuel_key"),
+            },
+            result={
+                "attained_g_per_t_nm": block["attained_g_per_t_nm"],
+                "required_g_per_t_nm": block["required_g_per_t_nm"],
+                "compliant": block.get("compliant"),
+                "unit": "g/(t·nm)",
+            },
+            guard_status={
+                "in_range": bool(block.get("compliant")),
+                "status": "PASS" if block.get("compliant") else "FAIL",
+                "band": f"attained <= required (reduction {block['reduction_percent']:.0f}%)",
+            },
+            teaching_note=(
+                "EEDI 是新船的设计能效，EEXI 是现役船的能效门槛；两者用同一"
+                "套公式骨架，差别在规范要求的削减率与功率取值规则。"),
+        ))
+
+    cii_block = en.get("cii")
+    if cii_block and not cii_block.get("skipped"):
+        out.append(AuditTraceStep(
+            step_id="energy.cii",
+            section=section,
+            title=f"CII 营运碳强度与评级（{cii_block['year']} 年）",
+            algorithm_id="imo_cii_g1_g4",
+            whitelist_ref=(
+                "AGENTS.md §5 — MEPC.352(78) G1 §4 / MEPC.353(78) G2 / "
+                "MEPC.354(78) G4 / MEPC.338(76) G3; MARPOL Annex VI Reg 28"),
+            formula_latex=(
+                r"\mathrm{attained\ CII} = \frac{M}{W},\quad M = FC \cdot C_F,"
+                r"\quad W = Capacity \cdot D_t"),
+            substitution=(
+                f"M = {cii_block['terms']['co2_g']:.4g} g CO2；"
+                f"W = {cii_block['terms']['transport_work_t_nm']:.4g} t·nm；"
+                f"attained = {cii_block['attained_g_per_dwt_nm']:.3f} vs "
+                f"required = {cii_block['required_g_per_dwt_nm']:.3f}"
+                f"（Z = {cii_block['z_percent']:.0f}%）→ 评级 "
+                f"{cii_block['rating']}"),
+            inputs={"year": cii_block["year"],
+                    "fuel": cii_block["declarations"].get("fuel_key")},
+            result={
+                "attained_g_per_dwt_nm": cii_block["attained_g_per_dwt_nm"],
+                "required_g_per_dwt_nm": cii_block["required_g_per_dwt_nm"],
+                "rating": cii_block["rating"],
+                "unit": "g/(dwt·nm)",
+            },
+            guard_status={
+                "in_range": cii_block["year"] in (2023, 2024, 2025, 2026),
+                "status": "RATED",
+                "band": f"Z = {cii_block['z_percent']:.0f}% (2023-2026 set by the Organization)",
+            },
+            teaching_note=(
+                "CII 算的是营运中每吨载重每海里排多少碳，评级 A-E 由规范"
+                "分位边界给出；EEDI/EEXI 是设计值，与营运值是两本账。"),
+        ))
+    elif cii_block and cii_block.get("skipped"):
+        out.append(AuditTraceStep(
+            step_id="energy.cii",
+            section=section,
+            title="CII 营运碳强度（声明式拒绝）",
+            algorithm_id="applicable_guard",
+            whitelist_ref="AGENTS.md §5 — MEPC.352(78) G1 / MEPC.338(76) G3; §6 guards",
+            formula_latex=r"\mathrm{attained\ CII} = \frac{M}{W}",
+            substitution=" ".join(str(cii_block.get("reason")).split()),
+            inputs={},
+            result={"value": None, "unit": "g/(dwt·nm)"},
+            guard_status={"in_range": False, "status": "SKIPPED",
+                          "band": "declared refusal"},
+            teaching_note="GT 口径船型或 2027 年以后的 Z 因子未定，工具拒绝而不是假设。",
+        ))
+
+
 def _trace_seakeeping(s: dict[str, Any], out: list[AuditTraceStep]) -> None:
     sk = s.get("seakeeping")
     if not sk:
@@ -671,6 +840,7 @@ def build_calcbook_from_summary(
     _trace_stability(summary, traces)
     _trace_propulsion(summary, traces)
     _trace_seakeeping(summary, traces)
+    _trace_energy(summary, traces)
     return CalcBook(
         taskbook_id=str(summary.get("taskbook_id") or "(unnamed)"),
         ship_type=str(summary.get("ship_type") or "bulk_carrier"),

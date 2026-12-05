@@ -112,6 +112,139 @@ def __getattr__(name: str):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
+def _energy_summary(data, spec) -> dict | None:
+    """Optional ``energy:`` block -> EEDI / EEXI / CII summary (2026-12-05).
+
+    The block is absent by default; when absent this returns None and the
+    rest of the chain is byte-identical to before.  An INCOMPLETE block is
+    an input error (refused with the missing field named): a task book
+    that opens an energy section but omits the MCR is a configuration
+    mistake, not a domain edge, and silently dropping the section would
+    hide a whole regulatory verdict.  A DOMAIN refusal (ship type with no
+    transcribed Reg 24/25 row, GT-capacity type, year past 2026) is
+    reported per section as ``{"skipped": True, "reason": ...}``.
+    """
+    from .energy_efficiency import cii, eedi, eexi, marpol_ship_type
+
+    block = data.get("energy")
+    if not isinstance(block, dict) or not block:
+        return None
+
+    mcr = _number("energy.engine_mcr_kw", block.get("engine_mcr_kw"),
+                  "energy.engine_mcr_kw")
+    sfc = _number("energy.engine_sfc_g_per_kwh",
+                  block.get("engine_sfc_g_per_kwh"),
+                  "energy.engine_sfc_g_per_kwh")
+    fuel_raw = block.get("fuel")
+    if not fuel_raw:
+        raise SpecValidationError(
+            "energy.fuel", None, "a fuel name",
+            "the energy block needs the fuel type: the CO2 conversion "
+            "factor C_F is a property of the fuel (MEPC.364(79) §2.2.1 "
+            "table), so neither EEDI nor CII can be formed without it.")
+    deadweight = spec.deadweight
+    if deadweight is None:
+        raise SpecValidationError(
+            "requirements.deadweight_t", None, "a declared deadweight",
+            "the energy indices use Capacity = deadweight (MARPOL Annex "
+            "VI); the task book's deadweight is required for them.")
+    service_kn = (data.get("requirements") or {}).get("service_speed_kn")
+    v_ref = _number(
+        "energy.reference_speed_kn",
+        block.get("reference_speed_kn", service_kn),
+        "energy.reference_speed_kn")
+    aux_raw = block.get("auxiliary_kw")
+    aux = 0.0 if aux_raw is None else _number(
+        "energy.auxiliary_kw", aux_raw, "energy.auxiliary_kw")
+    sfc_aux_raw = block.get("auxiliary_sfc_g_per_kwh")
+    sfc_aux = None if sfc_aux_raw is None else _number(
+        "energy.auxiliary_sfc_g_per_kwh", sfc_aux_raw,
+        "energy.auxiliary_sfc_g_per_kwh")
+    mcr_lim_raw = block.get("mcr_lim_kw")
+    mcr_lim = None if mcr_lim_raw is None else _number(
+        "energy.mcr_lim_kw", mcr_lim_raw, "energy.mcr_lim_kw")
+    phase_raw = block.get("phase")
+    if phase_raw is None:
+        phase = 3
+    else:
+        phase_value = _number("energy.phase", phase_raw, "energy.phase")
+        if phase_value != float(int(phase_value)):
+            raise SpecValidationError(
+                "energy.phase", phase_value, "an integer 2 or 3",
+                "the EEDI phase is a discrete regulation phase; a "
+                "fractional phase would silently truncate to a different "
+                "reduction factor.")
+        phase = int(phase_value)
+
+    common = dict(
+        ship_type=spec.ship_type,
+        capacity_t=float(deadweight),
+        v_ref_kn=float(v_ref),
+        mcr_kw=float(mcr),
+        sfc_g_per_kwh=float(sfc),
+        fuel=str(fuel_raw),
+        auxiliary_kw=aux,
+        sfc_auxiliary_g_per_kwh=sfc_aux,
+    )
+
+    def _attempt(fn, **kwargs):
+        try:
+            return fn(**kwargs).to_dict()
+        except SpecValidationError as refused:
+            return {"skipped": True, "reason": str(refused)}
+
+    # A ship type outside MARPOL Annex VI has no reference line; that is
+    # a domain edge, not a task-book mistake, so the whole energy section
+    # is declared as skipped instead of blocking the design chain.
+    try:
+        family = marpol_ship_type(spec.ship_type)
+    except SpecValidationError as refused:
+        return {"skipped": True, "reason": str(refused)}
+
+    summary: dict = {
+        "ship_type_family": family,
+        "capacity_t": float(deadweight),
+        "v_ref_kn": float(v_ref),
+        "eedi": _attempt(eedi, phase=phase, **common),
+        "eexi": _attempt(eexi, mcr_lim_kw=mcr_lim, **common),
+    }
+
+    fuel_t = block.get("annual_fuel_t")
+    distance = block.get("annual_distance_nm")
+    if fuel_t is not None and distance is not None:
+        year_value = _number("energy.cii_year",
+                             block.get("cii_year", 2025),
+                             "energy.cii_year")
+        if year_value != float(int(year_value)):
+            raise SpecValidationError(
+                "energy.cii_year", year_value, "an integer year",
+                "the CII reduction factor Z is set per calendar year; a "
+                "fractional year has no Z factor and would silently "
+                "truncate to a neighbouring year.")
+        year = int(year_value)
+        summary["cii"] = _attempt(
+            cii,
+            ship_type=spec.ship_type,
+            capacity_t=float(deadweight),
+            annual_fuel_t=_number("energy.annual_fuel_t", fuel_t,
+                                  "energy.annual_fuel_t"),
+            fuel=str(fuel_raw),
+            annual_distance_nm=_number("energy.annual_distance_nm",
+                                       distance,
+                                       "energy.annual_distance_nm"),
+            year=year,
+        )
+    elif fuel_t is not None or distance is not None:
+        raise SpecValidationError(
+            "energy.annual_fuel_t / energy.annual_distance_nm", None,
+            "both annual values, or neither",
+            "attained CII = M/W needs the annual CO2 mass (from the "
+            "annual fuel mass) AND the annual distance travelled; one "
+            "without the other cannot form a carbon intensity, and "
+            "inventing the missing half would fabricate the rating.")
+    return summary
+
+
 def _design_propeller_at_service(data, balance, hydro_design):
     """Preliminary propeller design at the task book's service speed.
 
@@ -426,6 +559,12 @@ _TASKBOOK_SCHEMA = {
                   "rpm": None, "shaft_immersion_m": None,
                   "shaft_efficiency": None,
                   "relative_rotative_eff": None},
+    "energy": {"engine_mcr_kw": None, "engine_sfc_g_per_kwh": None,
+               "auxiliary_kw": None, "auxiliary_sfc_g_per_kwh": None,
+               "mcr_lim_kw": None, "fuel": None,
+               "reference_speed_kn": None, "phase": None,
+               "cii_year": None, "annual_fuel_t": None,
+               "annual_distance_nm": None},
     "seakeeping": {"wave_periods": None,
                    "speed_loss": {"beaufort": None, "direction": None,
                                   "ship_type": None, "loading": None}},
@@ -1022,6 +1161,7 @@ def run_taskbook(taskbook_path: str,
                 weather_summary["assumed_inputs"] = weather_assumed
 
     propeller_summary = _design_propeller_at_service(data, balance, hydro_design)
+    energy_summary = _energy_summary(data, spec)
 
     # task 3.8 stage-1 seakeeping estimate: natural periods and the
     # roll resonance verdicts against the two reference sea bands.
@@ -1190,6 +1330,9 @@ def run_taskbook(taskbook_path: str,
         "propeller_design": propeller_summary,
         "seakeeping": seakeeping_summary,
         "freeboard": freeboard_summary,
+        # only present when the task book carries an energy: block, so a
+        # book without it produces the exact pre-2026-12-05 payload
+        **({"energy": energy_summary} if energy_summary else {}),
         "hydrostatic_curve_chart": hydro_curve_chart_path,
         "arrangement": arrangement.to_dict(),
         **({"chart_notes": chart_notes} if chart_notes else {}),
@@ -2838,6 +2981,52 @@ def main(argv: list[str] | None = None) -> int:
         help="step rudder angle for steady turning diameter (default 15 deg)")
     mn_cmd.add_argument("--out", default=None, metavar="JSON_PATH")
 
+    en_cmd = sub.add_parser(
+        "energy-efficiency",
+        help="IMO EEDI/EEXI attained vs required, and annual CII rating "
+             "(MEPC.364(79)/350(78)/352-354(78)/338(76) + Reg 24/25/28)",
+    )
+    en_cmd.add_argument(
+        "--ship-type", required=True,
+        help="MARPOL Annex VI family or a task-book type mapping onto one")
+    en_cmd.add_argument(
+        "--capacity-dwt", type=float, required=True,
+        help="Capacity = deadweight, t (GT-capacity types refused)")
+    en_cmd.add_argument(
+        "--v-ref-kn", type=float, required=True, help="reference speed, kn")
+    en_cmd.add_argument(
+        "--mcr-kw", type=float, required=True, help="main-engine MCR, kW")
+    en_cmd.add_argument(
+        "--sfc-g-per-kwh", type=float, required=True,
+        help="certified main-engine SFC, g/kWh")
+    en_cmd.add_argument(
+        "--fuel", required=True,
+        help="fuel key (hfo | lfo | mdo/mgo | diesel_gas_oil | lng | "
+             "methanol | ethanol | lpg_propane | lpg_butane | ethane)")
+    en_cmd.add_argument(
+        "--auxiliary-kw", type=float, default=0.0,
+        help="auxiliary-engine power P_AE, kW (default 0, declared)")
+    en_cmd.add_argument(
+        "--auxiliary-sfc-g-per-kwh", type=float, default=None,
+        help="auxiliary SFC, g/kWh (default: the main-engine value)")
+    en_cmd.add_argument(
+        "--mcr-lim-kw", type=float, default=None,
+        help="limited installed power MCR_lim, kW (EEXI with a power "
+             "limitation; P_ME = min(83%% MCR_lim, 75%% MCR))")
+    en_cmd.add_argument(
+        "--phase", type=int, default=3, choices=[2, 3],
+        help="EEDI phase for the required value (default 3)")
+    en_cmd.add_argument(
+        "--annual-fuel-t", type=float, default=None,
+        help="annual fuel mass, t (CII; needs --annual-distance-nm too)")
+    en_cmd.add_argument(
+        "--annual-distance-nm", type=float, default=None,
+        help="annual distance travelled, nm (CII; needs --annual-fuel-t)")
+    en_cmd.add_argument(
+        "--cii-year", type=int, default=2025,
+        help="CII rating year 2023-2026 (default 2025)")
+    en_cmd.add_argument("--out", default=None, metavar="JSON_PATH")
+
     hull_ffd = sub.add_parser(
         "hull-ffd",
         help="deform a registered hull with a real FFD breadth bulge "
@@ -3866,6 +4055,54 @@ def _run_manoeuvring(args) -> int:
     return 0
 
 
+def _run_energy_efficiency(args) -> int:
+    """energy-efficiency: EEDI/EEXI attained vs required + CII rating."""
+    from .energy_efficiency import cii, eedi, eexi, marpol_ship_type
+
+    doc: dict = {
+        "ok": True,
+        "ship_type_family": marpol_ship_type(args.ship_type),
+        "capacity_t": float(args.capacity_dwt),
+        "v_ref_kn": float(args.v_ref_kn),
+    }
+    common = dict(
+        ship_type=args.ship_type,
+        capacity_t=float(args.capacity_dwt),
+        v_ref_kn=float(args.v_ref_kn),
+        mcr_kw=float(args.mcr_kw),
+        sfc_g_per_kwh=float(args.sfc_g_per_kwh),
+        fuel=args.fuel,
+        auxiliary_kw=float(args.auxiliary_kw),
+        sfc_auxiliary_g_per_kwh=args.auxiliary_sfc_g_per_kwh,
+    )
+    doc["eedi"] = eedi(phase=args.phase, **common).to_dict()
+    doc["eexi"] = eexi(mcr_lim_kw=args.mcr_lim_kw, **common).to_dict()
+    if args.annual_fuel_t is not None and args.annual_distance_nm is not None:
+        doc["cii"] = cii(
+            ship_type=args.ship_type,
+            capacity_t=float(args.capacity_dwt),
+            annual_fuel_t=float(args.annual_fuel_t),
+            fuel=args.fuel,
+            annual_distance_nm=float(args.annual_distance_nm),
+            year=args.cii_year,
+        ).to_dict()
+    elif args.annual_fuel_t is not None or args.annual_distance_nm is not None:
+        raise SpecValidationError(
+            "--annual-fuel-t / --annual-distance-nm", None,
+            "both annual values, or neither",
+            "attained CII = M/W needs the annual CO2 mass (from the "
+            "annual fuel mass) AND the annual distance; one without the "
+            "other cannot form a carbon intensity.")
+    if args.out:
+        target = _path(args.out)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(doc, ensure_ascii=False, indent=2),
+                          encoding="utf-8")
+        doc["output_file"] = str(target)
+    _emit_json(doc)
+    return 0
+
+
 def _run_hull_subdiv(args) -> int:
     """hull-subdiv: crease Catmull-Clark hull modeling + one-shot PDF/DXF/STL delivery."""
     from .cad_layout import (
@@ -4069,6 +4306,7 @@ _COMMAND_HANDLERS = {
     "hull-strength": _run_hull_strength,
     "mercier-savitsky": _run_mercier_savitsky,
     "manoeuvring": _run_manoeuvring,
+    "energy-efficiency": _run_energy_efficiency,
     "gui": _run_gui,
 }
 
