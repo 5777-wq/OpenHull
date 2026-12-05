@@ -119,15 +119,17 @@ Claude Desktop 相同的 JSON（字段名以该 harness 文档为准；stdio +
 | `openhull_mercier_savitsky` | 方尾过渡/半滑行快艇阻力回归（Mercier–Savitsky 1973，$Fr_\nabla \in [1, 2]$、$\mathbb{M} \in [4, 9]$；已修正教材表 9-2 七处误印；真滑行域 §6 拒算） | 秒 |
 | `openhull_manoeuvring` | 野本一阶操纵性 `K/T` 指数：10 导数 YAML Eq.(2-14) 正向计算或实船试验 `K/T` 反算 + Table 2-2 合理性校核；**仅给主尺度 L/B/T 显式 §6 拒算** | 秒 |
 | `openhull_hull_subdiv` | DELFTship 风格带折角权重的 Catmull-Clark 细分建模核：从 `subdiv_chine` / `subdiv_bulbous` / `subdiv_barge` 预设或自定义控制网 YAML/JSON 直出闭环水密外壳、三视图矢量 PDF / DXF / CFD STL 并登记台账 | 秒~十秒级 |
+| `openhull_energy_efficiency` | IMO 能效三件套：EEDI / EEXI attained vs required（MEPC.364(79) / 350(78) 公式 + MARPOL 附则六 Reg 24/25 削减率）与年度 CII 的 A–E 评级（Reg 28 + G1–G4）；燃料 C_F 与参考线/评级表全部来自规范原文转录；GT 口径船型、2027–2030 CII、未转录船型的削减率均 §6 拒算 | 秒 |
 
 > **版本提示**：`openhull_hull_*` 句柄工具（Stage 1 起）、
 > `openhull_hull_template` / `openhull_hull_model`（Stage 2 接线轮
 > 新增）、`openhull_hull_ffd` / `openhull_hull_unfold`（A 轮
 > 新增）、`openhull_hull_kn` / `_loading` / `_damage` / `_strength`
-> （Stage 3.7 新增）、`openhull_calcbook`（Stage 4.1 新增）与
+> （Stage 3.7 新增）、`openhull_calcbook`（Stage 4.1 新增）、
 > `openhull_hull_stl` / `openhull_mercier_savitsky` /
-> `openhull_manoeuvring` / `openhull_hull_subdiv`
-> （工具面已扩至 **22** 项）**尚未随
+> `openhull_manoeuvring` / `openhull_hull_subdiv` 与
+> `openhull_energy_efficiency`
+> （工具面已扩至 **23** 项）**尚未随
 > v1.11.0 发布**——照上面安装命令装 `@v1.11.0` 的环境里没有它们；要用请
 > 从 `@main` 源码安装（`uv tool install "git+...@main" --extra mcp`），
 > 或等下一个发布标签。

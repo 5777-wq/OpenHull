@@ -6,6 +6,30 @@ is semantic (MAJOR.MINOR.PATCH).
 
 ## [Unreleased]
 
+### Added
+
+- **IMO energy efficiency (`openhull.energy_efficiency` /
+  `openhull energy-efficiency` / MCP `openhull_energy_efficiency`) —
+  2026-12-05.**  EEDI and EEXI attained-vs-required values
+  (MEPC.364(79) §2.1 and MEPC.350(78) §2.1; the two guidelines share
+  one formula skeleton, so a single kernel serves both) plus the
+  annual CII A–E rating (MEPC.352(78) G1, MEPC.353(78) G2,
+  MEPC.354(78) G4, MEPC.338(76) G3, MARPOL Annex VI Reg 28).  Every
+  coefficient table — C_F (9 fuels), EEDI reference lines a/b/c, CII
+  reference lines a/c with their capacity clamps, X/Y reduction
+  factors, Z factors 2023–2026, dd rating vectors — was transcribed
+  from the seven IMO resolution PDFs (downloaded from the official
+  IMO CDN on 2026-12-05, page anchors quoted in the AGENTS.md §5
+  entry) and whitelisted in
+  AGENTS.md §5 before implementation.  Declared refusals: GT-capacity
+  ship types (no GT chain), CII for 2027–2030 (Z not yet set by the
+  Organization), required EEDI/EEXI for ship types whose Reg 24/25
+  rows are not transcribed, diesel-electric/turbine/hybrid
+  arrangements, dual-fuel f_DFgas.  The task book takes an optional
+  `energy:` block (MCR, SFC, fuel, auxiliary power, annual fuel and
+  distance); without it the run payload and the report are identical
+  to v1.11.0.  MCP tool surface: 23 tools.
+
 ## [1.11.0] - 2026-10-12
 
 ### Added

@@ -102,6 +102,30 @@ propeller:                       # preliminary design point (task 3.3,
   relative_rotative_eff: 0.982   # [ASSUMED] value of the section 8-2 worked
                                  # example (Ship Theory table 8-12)
 
+energy:                          # IMO energy efficiency (2026-12-05) —
+                                 # OPTIONAL: with this block absent the run
+                                 # payload and the report carry no energy
+                                 # section.  Filling it makes the run
+                                 # compute EEDI and EEXI against the
+                                 # required values; both annual values
+                                 # together add the CII A-E rating.
+                                 # Every key is documented in docs/mcp.md
+                                 # and the AGENTS.md section 5 entry.
+#  engine_mcr_kw: 20000         # [ASSUMED] main-engine MCR, kW
+#  engine_sfc_g_per_kwh: 170    # [ASSUMED] certified SFC, g/kWh
+#  fuel: hfo                    # MEPC.364(79) table key: hfo | lfo |
+                                # mdo/mgo | diesel_gas_oil | lng |
+                                # methanol | ethanol | lpg_propane |
+                                # lpg_butane | ethane
+#  auxiliary_kw: 800            # [ASSUMED] P_AE, kW (default 0, declared)
+#  auxiliary_sfc_g_per_kwh: 200 # optional; defaults to the main-engine SFC
+#  mcr_lim_kw: null             # EEXI overridable power limitation
+#  reference_speed_kn: 14.5     # defaults to requirements.service_speed_kn
+#  phase: 3                     # required-EEDI reduction phase 2 | 3
+#  annual_fuel_t: 12000         # CII annual fuel mass, t
+#  annual_distance_nm: 70000    # CII annual distance, nm
+#  cii_year: 2025               # 2023-2026 (Z set by the Organization)
+
 validation_anchors:              # hard numbers the OpenHull test suite
                                  # asserts against (tolerances as noted,
                                  # recorded in examples/data/DATA_SOURCES.md)

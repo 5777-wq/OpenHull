@@ -1,7 +1,7 @@
 """Route A capability wiring (2026-11-29): FFD bulge, plate unfolding,
 multi-patch IGES direct view.
 
-The A轮 plan (内部文档 施工计划_A轮_能力接线_提案) closes the wiring
+The Route A plan (internal design note) closes the wiring
 round's declared deferral ("FFD/展开 CLI 挂下轮") and the reviewer's
 Route A recommendation - every Stage 2 capability becomes reachable
 from all three surfaces:

@@ -1146,6 +1146,59 @@ core dependency — plan task "lines-plan quick win", owner-approved
 - Owner approval: "接着开吧" (2026-12-03) — Stage 3 last item, the
   manoeuvrability half; whitelist amended before implementation.
 
+**Energy efficiency (EEDI / EEXI / CII, 2026-12-05; whitelist amended
+before implementation; the seven resolution PDFs were downloaded from
+the official IMO CDN on 2026-12-05 and read in full)**
+- IMO Resolution MEPC.364(79), *2022 Guidelines on the method of
+  calculation of the attained EEDI for new ships* — attained EEDI
+  formula in §2.1 (Annex 9 p.4; the formula region was transcribed
+  from a 320 dpi render because the PDF text layer splits
+  sub/superscripts): numerator = (∏f_j)·(Σ P_ME(i)·C_FME(i)·
+  SFC_ME(i)) + (P_AE·C_FAE·SFC_AE) + [(∏f_j)·ΣP_PTI − Σf_eff·
+  P_AEeff]·C_FAE·SFC_AE − (Σf_eff·P_eff·C_FME·SFC_ME); denominator =
+  f_i·f_c·f_l·Capacity·f_w·V_ref·f_m.  The C_F table (p.5) is
+  transcribed verbatim in the knowledge-base NOTES.md.
+- IMO Resolution MEPC.350(78), *2022 Guidelines on the method of
+  calculation of the attained EEXI* — attained EEXI formula in §2.1
+  (Annex 12 p.4), structurally identical to the EEDI formula above
+  (same denominator f_i·f_c·f_l·Capacity·f_w·V_ref·f_m).  Parameter
+  rules §2.2: P_ME = min(83 %·MCR_lim, 75 %·MCR) with an overridable
+  power limitation; P_AE,app = 0.1193·GT + 1814.4 kW (cruise
+  passenger) / 0.866·GT^0.732 kW (ro-ro passenger); V_ref =
+  V_s,EEDI·(P_ME/P_S,EEDI)^(1/3) from a sea trial.
+- IMO Resolution MEPC.328(76), *2021 Revised MARPOL Annex VI* —
+  Reg 24 required EEDI = (1 − X/100)·a·b^(−c) with Table 1 reduction
+  factors and Table 2 a/b/c parameters (transcribed in NOTES.md);
+  Reg 25 required EEXI = (1 − Y/100)·reference line with Table 3
+  Y factors; Reg 28 required annual CII = (1 − Z/100)·CII_R.
+- IMO Resolution MEPC.352(78) (CII Guidelines G1) §4 — attained
+  CII = M/W, M = ΣFC_j·C_Fj, W = Capacity·D_t; Capacity = DWT for
+  bulk/tanker/container/gas/LNG/general-cargo/reefer/combination,
+  GT for cruise/ro-ro cargo/ro-ro passenger.
+- IMO Resolution MEPC.353(78) (CII reference lines G2) — CII_ref =
+  a·Capacity^(−c); Table 1 a/c values transcribed verbatim.
+- IMO Resolution MEPC.354(78) (CII rating G4) — dd vectors and the
+  four boundaries superior/lower/upper/inferior = exp(d1..d4)·
+  required CII; Table 1 exp(d1..d4) values transcribed verbatim.
+- IMO Resolution MEPC.338(76) (CII reduction factors G3) Table 1 —
+  Z = 5 % (2023), 7 % (2024), 9 % (2025), 11 % (2026); 2027-2030 not
+  yet set by the Organization.
+- Verification: all seven PDFs fetched from the official IMO CDN
+  (HTTP 200, page counts checked); formulas read off 320 dpi page
+  renders, parameter tables transcribed from 160-170 dpi renders and
+  cross-read against the text layer.  Page anchors are quoted inline
+  above; the coefficient tables are transcribed verbatim in
+  `energy_efficiency.py`.
+- DECLARED SCOPE BOUNDARIES: conventional single-/dual-fuel
+  mechanical propulsion only — the guidelines themselves declare the
+  formula may not apply to diesel-electric, turbine or hybrid
+  propulsion (except cruise passenger and LNG carriers), and this
+  module refuses those rather than guessing; the P_AE approximation
+  is implemented only for the two ship types the guidelines name;
+  CII required values for 2027-2030 are refused (Z not yet set);
+  probabilistic damage stability (SOLAS 2009) remains out of scope.
+- Owner approval: "继续做功能" → chose EEDI/EEXI/CII (2026-12-05).
+
 **Adding a formula:** propose the source, owner approves, this section is
 amended first, implementation second. A formula without a whitelisted
 source must not be merged.

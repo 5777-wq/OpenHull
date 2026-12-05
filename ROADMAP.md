@@ -50,6 +50,7 @@
 - [x] 多船型快速性、空泡校核与基础操纵性估算（`Holtrop-Mennen`、`Mercier-Savitsky`、`Nomoto K/T` 已全部入库验证并接入独立 CLI/MCP 子命令）
 - [x] 专业多视图 CAD 型线排版引擎（`cad_layout.py`：ISO A3/A2/A1 统一比例三视图投影 12 图层 DXF、矢量 SVG、原生矢量 PDF 与可选 ODA/AutoCAD `.dwg` 转存桥接）与面向外部 CFD 的水密 STL 导出及参数化批导出（`cfd_export.py` + `hull-stl` + `cfd_batch_manifest.json`）
 - [x] DELFTship 风格带折角 Catmull-Clark 细分建模核（`subdiv_hull.py` + `hull-subdiv` + 散点站线导入 `load_scattered_offsets` + 本地工作台拖拽上传、控制点捏型、离散高斯曲率光顺着色与一键下载 PDF/DXF/SVG/STL）
+- [x] IMO 能效三件套（`energy_efficiency.py` + `energy-efficiency` + MCP `openhull_energy_efficiency`）：EEDI / EEXI attained vs required（MEPC.364(79) / 350(78) 公式与 MARPOL 附则六 Reg 24/25 削减率）与年度 CII 的 A–E 评级（G1–G4）；燃料 C_F、参考线与评级表全部自 IMO 决议原文转录入账，GT 口径船型与 2027–2030 CII 显式拒算；任务书可选 `energy:` 块接入 run 链与计算书
 
 ### Stage 4 · “零基础学会造船”教学学院与计算书引擎
 - [x] 全链路 `AuditTrace` 与 `openhull calcbook` 教材级计算书引擎（Markdown / 纯离线独立 HTML / LaTeX）

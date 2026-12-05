@@ -664,6 +664,47 @@
 - 业主批准："接着开吧"（2026-12-03）——Stage 3 末项之操纵性半；
   先入账后实现。
 
+**船舶能效（EEDI / EEXI / CII，2026-12-05；先入账后实现；七份决议
+原文于 2026-12-05 自 IMO 官方 CDN 下载并逐页读完）**
+- IMO 决议 MEPC.364(79)《2022 新船 attained EEDI 计算导则》——§2.1
+  attained EEDI 公式（Annex 9 第 4 页；公式区因 PDF 文本层上下标
+  碎裂，按 320 dpi 渲染图视觉转录）：分子 = (∏f_j)·(Σ P_ME(i)·
+  C_FME(i)·SFC_ME(i)) + (P_AE·C_FAE·SFC_AE) + [(∏f_j)·ΣP_PTI −
+  Σf_eff·P_AEeff]·C_FAE·SFC_AE − (Σf_eff·P_eff·C_FME·SFC_ME)；
+  分母 = f_i·f_c·f_l·Capacity·f_w·V_ref·f_m。C_F 表（第 5 页）逐值
+  转录进 `energy_efficiency.py`。
+- IMO 决议 MEPC.350(78)《2022 attained EEXI 计算导则》——§2.1
+  attained EEXI 公式（Annex 12 第 4 页），与上式结构一致（分母同为
+  f_i·f_c·f_l·Capacity·f_w·V_ref·f_m）。§2.2 参数规则：装可越权功率
+  限制时 P_ME = min(83%·MCR_lim, 75%·MCR)；P_AE,app =
+  0.1193·GT + 1814.4 kW（邮轮）/ 0.866·GT^0.732 kW（滚装客）；
+  海试换算 V_ref = V_s,EEDI·(P_ME/P_S,EEDI)^(1/3)。
+- IMO 决议 MEPC.328(76)《2021 修订 MARPOL 附则六》——Reg 24
+  required EEDI = (1 − X/100)·a·b^(−c)（Table 1 削减率、Table 2
+  a/b/c 参数，转录于 NOTES.md）；Reg 25 required EEXI =
+  (1 − Y/100)·参考线（Table 3 Y 值）；Reg 28 required CII =
+  (1 − Z/100)·CII_R。
+- IMO 决议 MEPC.352(78)（CII 导则 G1）§4——attained CII = M/W，
+  M = ΣFC_j·C_Fj，W = Capacity·D_t；Capacity 口径：散货/油/
+  集装箱/气体/LNG/杂货/冷藏/组合 = DWT，邮轮/滚装货/滚装客 = GT。
+- IMO 决议 MEPC.353(78)（CII 参考线 G2）——CII_ref =
+  a·Capacity^(−c)；Table 1 的 a/c 全表逐值转录。
+- IMO 决议 MEPC.354(78)（CII 评级 G4）——dd 向量与四边界
+  superior/lower/upper/inferior = exp(d1..d4)·required CII；
+  Table 1 的 exp(d1..d4) 全表逐值转录。
+- IMO 决议 MEPC.338(76)（CII 折减 G3）Table 1——Z = 5%（2023）、
+  7%（2024）、9%（2025）、11%（2026）；2027-2030 组织尚未设定。
+- 核对方式：七份 PDF 均取自 IMO 官方 CDN（HTTP 200、页数已核）；
+  公式按 320 dpi 渲染图读取，参数表按 160-170 dpi 渲染图转录并与
+  文本层交叉核对。页码锚随文标注；全部系数表逐值转录进
+  `energy_efficiency.py`。
+- **声明的范围边界**：只做常规单/双燃料机械推进——导则自身声明
+  本式可能不适用于柴油电力、汽轮机或混合推进（邮轮与 LNG 船
+  除外），本模块对这些布置显式拒绝、不做猜测；P_AE 近似式只实现
+  导则点名的两种船型；2027-2030 的 required CII 拒绝计算（Z 未定）；
+  概率破舱稳性（SOLAS 2009）仍不在范围。
+- 业主批准："继续做功能"→选定 EEDI/EEXI/CII（2026-12-05）。
+
 **新增公式流程**：先提出出处 → 所有者批准 → 修订本节 → 再写实现。
 未入白名单的公式不得合并进代码库。
 
