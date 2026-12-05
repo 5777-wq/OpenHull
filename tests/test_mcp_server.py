@@ -52,6 +52,8 @@ MCP_TOOLS = {
     # Stage 2/3 closure tools (CFD STL + Mercier-Savitsky + Nomoto K/T + Catmull-Clark subdiv)
     "openhull_hull_stl", "openhull_mercier_savitsky", "openhull_manoeuvring",
     "openhull_hull_subdiv",
+    # energy efficiency (EEDI/EEXI/CII, 2026-12-05)
+    "openhull_energy_efficiency",
 }
 
 
@@ -389,6 +391,7 @@ def test_stage37_tool_descriptions_ride_the_server_surface():
         "openhull_hull_damage", "openhull_hull_strength",
         "openhull_hull_stl", "openhull_mercier_savitsky",
         "openhull_manoeuvring", "openhull_hull_subdiv",
+        "openhull_energy_efficiency",
     ):
         assert name in by_name, name
         assert by_name[name].description
