@@ -2729,6 +2729,87 @@ def main(argv: list[str] | None = None) -> int:
     hull_subdiv.add_argument("--scale-denom", type=int, default=None)
     hull_subdiv.add_argument("--title", default=None)
 
+    hull_cage = sub.add_parser(
+        "hull-cage",
+        help="reconstruct an editable Catmull-Clark control cage from a "
+             "registered hull's offsets table, so the hull can be dragged "
+             "and refaired in the local GUI (design loop)",
+    )
+    hull_cage.add_argument("hull_id", help="handle from hull-register")
+    hull_cage.add_argument(
+        "--ctrl-u", type=int, default=13,
+        help="station-direction control count (default 13; >= 4)")
+    hull_cage.add_argument(
+        "--ctrl-v", type=int, default=9,
+        help="waterline-direction control count (default 9; >= 4)")
+    hull_cage.add_argument(
+        "--levels", type=int, default=3,
+        help="Catmull-Clark levels stored in the cage (0..5)")
+    hull_cage.add_argument(
+        "--name", default=None, help="control-cage name")
+    hull_cage.add_argument(
+        "--draft", type=float, default=None,
+        help="design draft stored in the cage / used by --report, m")
+    hull_cage.add_argument(
+        "--workspace", default=".openhull_workspace.json")
+    hull_cage.add_argument(
+        "--net-out", default=None, metavar="JSON_PATH",
+        help="also write the control cage JSON")
+    hull_cage.add_argument(
+        "--no-register", action="store_true",
+        help="write JSON only, do not register the cage in the workspace "
+             "subdivision sidecar")
+    hull_cage.add_argument(
+        "--report", action="store_true",
+        help="measure the cage-vs-offsets deviation and indicative "
+             "hydrostatics at the design draft")
+    hull_cage.add_argument(
+        "--mode", choices=("engineering", "teaching"),
+        default="engineering")
+
+    fbm_probe = sub.add_parser(
+        "fbm-probe",
+        help="read a DELFTship .fbm project envelope: JPEG preview, "
+             "decompressed stream and metadata (geometry block not decoded)",
+    )
+    fbm_probe.add_argument("file", help="path to a DELFTship .fbm file")
+    fbm_probe.add_argument(
+        "--preview", default=None, metavar="JPG_PATH",
+        help="write the embedded JPEG preview")
+    fbm_probe.add_argument(
+        "--stream", default=None, metavar="BIN_PATH",
+        help="write the decompressed TFreeFileBuffer stream")
+
+    hull_curvature = sub.add_parser(
+        "hull-curvature",
+        help="curvature comb of one hull section (table or editable cage); "
+             "export JSON and/or an SVG review sheet",
+    )
+    hull_curvature.add_argument("hull_id", help="handle from hull-register")
+    hull_curvature.add_argument(
+        "--station", type=float, required=True,
+        help="station position from AP, m")
+    hull_curvature.add_argument(
+        "--workspace", default=".openhull_workspace.json")
+    hull_curvature.add_argument(
+        "--levels", type=int, default=3,
+        help="Catmull-Clark levels when the hull has a control cage")
+    hull_curvature.add_argument(
+        "--scale-m", type=float, default=None,
+        help="comb length per unit curvature, m^2 (default: auto)")
+    hull_curvature.add_argument(
+        "--max-comb", type=float, default=None, metavar="M",
+        help="cap any single comb segment, m")
+    hull_curvature.add_argument(
+        "--no-smooth", action="store_true",
+        help="do not box-smooth the finite-difference curvature")
+    hull_curvature.add_argument(
+        "--out", default=None, metavar="JSON_PATH",
+        help="write the full comb points/normals/segments JSON")
+    hull_curvature.add_argument(
+        "--svg", default=None, metavar="SVG_PATH",
+        help="write an SVG section + comb review sheet")
+
     hull_lines = sub.add_parser(
         "hull-lines",
         help="cut true plane-surface lines-plan curves for a registered "
@@ -4103,6 +4184,150 @@ def _run_energy_efficiency(args) -> int:
     return 0
 
 
+def _run_hull_curvature(args) -> int:
+    """hull-curvature: curvature comb of one section (table or cage)."""
+    from .hull_curvature import section_curvature
+    from .model_registry import get_subdiv_cage, subdiv_path_for
+    from .subdiv_hull import SubdivControlNet
+
+    import numpy as np
+
+    _ws, _snap, table = _hull_ctx(args)
+    raw = get_subdiv_cage(subdiv_path_for(args.workspace), args.hull_id)
+    if raw is not None:
+        hull = SubdivControlNet.from_dict(raw)
+    else:
+        hull = table
+    comb = section_curvature(
+        hull, float(args.station), levels=int(args.levels),
+        scale_m=args.scale_m, max_comb_m=args.max_comb,
+        smooth=not args.no_smooth)
+    doc: dict = {
+        "ok": True,
+        "hull_id": args.hull_id,
+        "source": comb["source"],
+        "station_m": comb["station_m"],
+        "n_points": len(comb["points"]),
+        "max_abs_kappa_per_m": comb["max_abs_kappa_per_m"],
+        "comb_scale_m2": comb["scale_m2"],
+        "max_comb_m": comb["max_comb_m"],
+    }
+    if args.out:
+        target = _path(args.out)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(comb, ensure_ascii=False),
+                          encoding="utf-8")
+        doc["comb_file"] = str(target)
+        _perr(f"curvature comb -> {target}")
+    if args.svg:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+
+        points = np.asarray(comb["points"], dtype=float)
+        segments = np.asarray(comb["comb"], dtype=float)
+        fig, ax = plt.subplots(figsize=(8.0, 6.0), dpi=150,
+                               facecolor="white")
+        ax.plot(points[:, 0], points[:, 1], color="black", linewidth=1.1,
+                label="section")
+        for segment in segments:
+            ax.plot(segment[:, 0], segment[:, 1], color="0.45",
+                    linewidth=0.5)
+        ax.set_aspect("equal")
+        ax.grid(True, color="0.92", linewidth=0.3)
+        ax.set_xlabel("half breadth (m)")
+        ax.set_ylabel("height above keel (m)")
+        ax.set_title(
+            f"curvature comb - station {comb['station_m']:.2f} m "
+            f"({comb['source']}); kappa max "
+            f"{comb['max_abs_kappa_per_m']:.3f} 1/m")
+        ax.legend(fontsize=8, loc="lower right")
+        target = _path(args.svg)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fig.tight_layout()
+        fig.savefig(target, facecolor="white")
+        plt.close(fig)
+        doc["svg_file"] = str(target)
+        _perr(f"curvature comb sheet -> {target}")
+    _emit_json(doc)
+    return 0
+
+
+def _run_fbm_probe(args) -> int:
+    """fbm-probe: read a DELFTship project envelope (preview + metadata)."""
+    from .fbm_import import read_fbm
+
+    container = read_fbm(_path(args.file))
+    doc = container.to_dict()
+    if args.preview:
+        target = _path(args.preview)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(container.preview_jpeg)
+        doc["preview_file"] = str(target)
+    if args.stream:
+        target = _path(args.stream)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(container.stream)
+        doc["stream_file"] = str(target)
+    _emit_json(doc)
+    return 0
+
+
+def _run_hull_cage(args) -> int:
+    """hull-cage: editable Catmull-Clark cage from a registered hull."""
+    from .hull_cage import (
+        cage_deviation,
+        cage_from_offsets,
+        cage_hydrostatic_report,
+    )
+    from .model_registry import save_subdiv_cage, subdiv_path_for
+
+    _ws, snap, table = _hull_ctx(args)
+    draft_m = (float(args.draft) if args.draft is not None
+               else getattr(snap, "draft_m", None))
+    cage = cage_from_offsets(
+        table,
+        n_ctrl_u=int(args.ctrl_u),
+        n_ctrl_v=int(args.ctrl_v),
+        name=args.name or f"{args.hull_id}_cage",
+        levels=int(args.levels),
+        draft_m=draft_m,
+    )
+    doc: dict = {
+        "ok": True,
+        "hull_id": args.hull_id,
+        "name": cage.name,
+        "schema": "openhull-subdiv-v1",
+        "symmetry": cage.symmetry,
+        "levels": int(cage.levels),
+        "control_vertices": len(cage.vertices),
+        "control_faces": len(cage.faces),
+        "crease_edges": len(cage.crease_edges),
+        "source": {"lpp_m": float(snap.lpp_m),
+                   "beam_m": float(snap.beam_m)},
+        "mode": args.mode,
+    }
+    if args.report:
+        doc["deviation"] = cage_deviation(table, cage)
+        draft = (float(draft_m) if draft_m is not None
+                 else float(table.waterlines[-1]))
+        doc["hydrostatics"] = cage_hydrostatic_report(
+            table, cage, draft_m=draft)
+    if args.net_out:
+        target = _path(args.net_out)
+        cage.save_json(target)
+        doc["net_file"] = str(target)
+        _perr(f"control cage -> {target}")
+    if not args.no_register:
+        sidecar = subdiv_path_for(args.workspace)
+        save_subdiv_cage(sidecar, args.hull_id, cage.to_dict())
+        doc["registered"] = True
+        doc["subdiv_sidecar"] = str(sidecar)
+        _perr(f"registered cage for {args.hull_id} -> {sidecar}")
+    _emit_json(doc)
+    return 0
+
+
 def _run_hull_subdiv(args) -> int:
     """hull-subdiv: crease Catmull-Clark hull modeling + one-shot PDF/DXF/STL delivery."""
     from .cad_layout import (
@@ -4291,6 +4516,9 @@ _COMMAND_HANDLERS = {
     "calcbook": _run_calcbook,
     "hull-register": _run_hull_register,
     "hull-subdiv": _run_hull_subdiv,
+    "hull-cage": _run_hull_cage,
+    "hull-curvature": _run_hull_curvature,
+    "fbm-probe": _run_fbm_probe,
     "hull-lines": _run_hull_lines,
     "hull-attitude": _run_hull_attitude,
     "hull-iges": _run_hull_iges,

@@ -173,9 +173,12 @@ openhull gui
 
 # 多片船体 / 细分 / 出图（句柄工具，仅列入口；完整清单见 docs/mcp.md）
 openhull hull-register 型值.csv --hull-id MYSHIP
+openhull hull-cage MYSHIP --report          # 型值表 → 可拖的稀疏网笼（13×9，注册进工作台）
+openhull hull-curvature MYSHIP --station 140 --svg comb.svg
 openhull hull-lines MYSHIP --cad-dxf lines.dxf --pdf lines.pdf
 openhull hull-stl MYSHIP --out hull.stl
 openhull hull-subdiv --preset subdiv_bulbous --pdf bulb.pdf --stl bulb.stl
+openhull fbm-probe project.fbm --preview preview.jpg --stream stream.bin
 ```
 
 **机器可读字段的嵌套路径速查**（--json 时别按顶层找）：
@@ -269,6 +272,18 @@ feasibility_hint`（可行域提示）；`seakeeping.speed_loss`（Kwon，域外
 - "怎么出图纸/计算书？" → 出图：`hull-lines <handle> --cad-dxf/--svg/
   --pdf`（ISO 三视图，11 张以内秒级）；计算书：`openhull calcbook
   任务书.yaml`（Markdown/HTML/LaTeX，每步带公式与代入值）；
+- "能把型值表变成可拖的网笼吗？" → 先 `hull-register` 注册，再
+  `hull-cage <handle>`：把型值表反解成稀疏、对称的 Catmull-Clark
+  半边网笼（默认 13×9，余弦采样 + 三对角反解），写入工作台细分
+  侧车，`openhull gui` 里即可拖点改型；`--report` 给出与型值表
+  的偏差和指示性静水力。**网笼是设计起点，生产静水力仍用原始
+  型值表**——转述这个边界；17×11 才达到 §4 静水力门限；
+- "型线光不顺，哪里弯得不对？" → `hull-curvature <handle>
+  --station X --svg comb.svg`：输出该站曲率梳（诊断用）；真正的
+  验收门仍是 `fairness.py`，不要把梳子当合格证；
+- "能读 DELFTship 的 .fbm 吗？" → `fbm-probe project.fbm
+  --preview p.jpg --stream s.bin` 只读容器/预览/元数据；**几何
+  块尚未解**（逆向 D.5），不要承诺能导入船体几何；
 - "能交叉验证阻力吗？" → v1.9.0 起**双阻力法可选**：任务书键
   `performance.resistance_method` 选 `ayre`（默认，链条与 v1.8 逐字节
   一致）或 `holtrop_mennen`（`openhull.holtrop.holtrop_mennen_power`，

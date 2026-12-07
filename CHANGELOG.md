@@ -6,6 +6,37 @@ is semantic (MAJOR.MINOR.PATCH).
 
 ## [Unreleased]
 
+### Added
+
+- **Offsets table → editable subdivision cage (`hull-cage`)** — a
+  registered hull can now be reconstructed as a sparse, symmetric
+  Catmull-Clark control cage instead of only being re-drawn.  The
+  conversion samples the tabulated sections at cosine-clustered
+  parameters, inverts the uniform cubic B-spline system
+  (`(C[i-1] + 4 C[i] + C[i+1]) / 6` with the end controls pinned), adds
+  the two centreline rows and flat-bottom/lid creases, and registers
+  the cage in the workspace subdivision sidecar, so the local GUI can
+  drag and refair the same hull.  On the 280 m Series 60 parent the
+  default 13×9 cage reproduces the offsets with 1.03 m maximum / 0.28 m
+  RMS deviation (0.6 % of B/2) and displacement within 0.83 %; a 17×11
+  cage meets the AGENTS.md §4 hydrostatic gates (displacement ≤1 %,
+  Cb ≤0.005, KM ≤2 %).  `--report` prints both measurements;
+  `cage_deviation` / `cage_hydrostatic_report` expose them to Python.
+  The original offsets table remains the validated analysis source —
+  the cage is the design starting point.
+- **Curvature comb (`hull-curvature`)** — a section's classical plane
+  curvature is sampled on the offsets table or the cage limit surface
+  and drawn as a normal comb; `--svg` writes a review sheet, `--out`
+  the full points/normals/segments JSON.  The comb is a diagnostic;
+  `fairness.py` remains the acceptance gate.
+- **DELFTship `.fbm` container reader (`fbm-probe`)** — reads the
+  envelope (magic, JPEG preview, zlib `TFreeFileBuffer` stream) and its
+  fixed metadata (version 9, type marker 311/216, source path,
+  printable project strings), and can write the preview and the
+  decompressed stream.  The geometry/entity block is explicitly not
+  decoded yet (dossier D.5), so this is a read-only inspection step,
+  not a hull importer.
+
 ### Fixed
 
 - **Lines-plan fairing (table-only drawing path)** — station sections

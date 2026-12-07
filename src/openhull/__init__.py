@@ -187,6 +187,20 @@ _LAZY_GROUPS: dict[str, tuple[str, ...]] = {
         "subdiv_to_model_mesh",
         "subdiv_to_offsets_table",
     ),
+    "hull_cage": (
+        "DEFAULT_CTRL_U",
+        "DEFAULT_CTRL_V",
+        "cage_control_points",
+        "cage_deviation",
+        "cage_from_offsets",
+        "cage_hydrostatic_report",
+    ),
+    "fbm_import": ("FbmContainer", "read_fbm"),
+    "hull_curvature": (
+        "curvature_comb",
+        "curve_curvature",
+        "section_curvature",
+    ),
     "hull_templates": ("TEMPLATE_PARENTS", "TemplateBuild", "build_template"),
     "plate_unfold": ("UnfoldReport", "panel_curvature", "unfold_panel"),
     "ship_types": (

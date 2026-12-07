@@ -25,7 +25,6 @@ import pytest
 
 from openhull.mercier_savitsky import (
     MERCIER_SAVITSKY_FROUDE_BAND,
-    MERCIER_SAVITSKY_M_BAND,
     MERCIER_SAVITSKY_STANDARD_DISPLACEMENT_T,
     _BOOK_MISPRINTS,
     _COEFFICIENTS,

@@ -1257,10 +1257,58 @@ whitelisted lattice/divergence machinery.
 | Scan honesty | a holtrop_mennen task book sent to `optimize` refuses (exit 2) naming `performance.resistance_method` and the scan's Ayre-specific internals — no silent method mixing | scan refusal test |
 | Regression | full suite 496 passed (485 + 11 new), ruff clean | `pytest`; `uvx ruff check src tests` |
 
+## Design-loop cage reconstruction — offsets table → Catmull-Clark cage (2026-12-08)
+
+The reverse-engineering dossier's Gap 1 (P document) is landed as
+`hull_cage.py` + `hull-cage`: a registered offsets table becomes a
+sparse, symmetric, editable half-hull cage, registered in the workspace
+subdivision sidecar so the local GUI can drag it.
+
+| Check | Measured | Anchor |
+|---|---|---|
+| inverse contract | uniform cubic inverse satisfies `(C[i-1] + 4 C[i] + C[i+1]) / 6 = P[i]` on every interior row (1e-12); end controls pinned to the end samples | `test_uniform_inverse_satisfies_the_delftship_system` |
+| default 13×9 cage (Series 60) | 145 half-cage vertices (13×11 grid + 2 end-cap centres), 140 faces; limit-surface deviation max 1.028 m, RMS 0.276 m = 0.6 % B/2; max relative 4.57 % | `test_cage_from_series60_is_sparse_and_deterministic`, `test_cage_deviation_within_calibrated_band` |
+| 17×11 cage hydrostatics | displacement −0.589 %, Cb −0.00465, KM −0.190 % vs the source table at 16.5 m (AGENTS §4 gates: ≤1 %, ≤0.005, ≤2 %) | `test_17x11_cage_meets_the_hydrostatic_gates` |
+| design loop | moving one shell vertex by 0.3 m moves the limit mesh by >0.1 m | `test_moving_a_cage_vertex_changes_the_limit_surface` |
+| CLI round trip | `hull-register` → `hull-cage` writes the `openhull-subdiv-v1` sidecar and JSON; the stored cage matches the reported vertex count | `test_hull_cage_cli_registers_the_workspace_sidecar` |
+| refusals | fewer than four or more than node control counts and empty names refuse via §6 | `test_bad_control_counts_refuse`, `test_unnamed_cage_refuses` |
+
+Declared deviation: the cage is a **design starting point**; the source
+offsets table remains the validated hydrostatic/stability input.  The
+13×9 maximum deviation sits at the bow/stern (a single smooth B-spline
+patch cannot carry every tabulated knuckle), which is exactly what the
+designer refairs by dragging.
+
+### Curvature comb (2026-12-08)
+
+| Check | Measured | Anchor |
+|---|---|---|
+| circle anchor | 400 points on R = 10 m: interior curvature 0.100 1/m (atol 2e-3); normals point to the centre | `test_circle_curvature_is_one_over_radius` |
+| parabola anchor | y = 0.2 x² vertex: kappa 0.400 1/m (2a, atol 2e-3) | `test_parabola_curvature_at_the_vertex` |
+| comb law | segment length = |kappa| × scale; `--max-comb` caps every segment | `test_comb_segments_follow_kappa_and_the_cap` |
+| cage midbody | Series 60 x = 140 m, 13×9 cage: 65 shell points (artificial flat bottom/lid panels trimmed at 95 % of the edge breadth); kappa max **0.330 1/m** at z = 0.38 m (the bilge) | `test_cage_section_comb_at_the_midbody` |
+| table midbody | table section comb finite, > 50 points, cap respected | `test_table_section_comb_at_the_midbody` |
+| CLI sheet | `hull-curvature --svg --out` writes a >1 kB SVG and the matching JSON | `test_hull_curvature_cli_writes_svg_and_json` |
+
+The comb is a diagnostic; `fairness.py` remains the acceptance gate
+(declared in the module docstring, matching `surface.curvature_report`).
+
+### DELFTship `.fbm` container reader (2026-12-08)
+
+The container (magic `/?&#/`, JPEG preview, zlib stream) and the fixed
+metadata prefix are read; the geometry/entity block remains undecoded
+(the dossier's D.5).  Manual check: all **9/9** installed sample
+projects parse — headers 41 bytes (33 for the VW beetle trace), type
+markers 311 (ship) and 216 (trace), previews 15–48 kB, streams
+17 kB–2.69 MB.  Tests use synthetic envelopes only (no vendor data is
+shipped): metadata/preview/stream extraction, both identifier/marker
+flavours, bad magic, missing preview, corrupt zlib and the CLI
+`--preview`/`--stream` extraction.
+
 ## Reproducing
 
 ```bash
-uv run pytest                        # 859 tests (the JBC archive tests run when OPENHULL_JBC_IGES_ARCHIVE is set; optional-extra tests skip when the extra is absent)
+uv run pytest                        # 891 tests (the JBC archive tests run when OPENHULL_JBC_IGES_ARCHIVE is set; optional-extra tests skip when the extra is absent)
 uv run openhull run examples/taskbook_bulk_carrier.yaml --csv > table.csv
 ```
 
