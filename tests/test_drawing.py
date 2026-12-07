@@ -5,7 +5,8 @@ from pathlib import Path
 
 import numpy as np
 
-from openhull.drawing import (_buttock_height, draw_lines_plan, pchip,
+from openhull.drawing import (_buttock_height, _dense_section,
+                              draw_lines_plan, pchip, pchip_curve,
                               save_offsets_csv)
 from openhull.geometry import load_offsets_csv, load_raw_offsets
 
@@ -27,8 +28,9 @@ def test_buttock_height_bulb_section_takes_topmost_crossing():
     # the upper one (regression: np.interp silently misanswers on the
     # non-monotone column)
     heights = np.array([0.0, 1.0, 2.0, 3.0])
-    y = np.array([8.0, 3.0, 2.0, 1.5])
-    assert _buttock_height(y, heights, 2.5) == 1.5   # between z=1 and 2
+    y = np.array([3.0, 2.0, 3.0, 1.0])       # in -> out -> in: two crossings
+    z = _buttock_height(y, heights, 2.5)
+    assert 2.0 < z <= 3.0          # the upper crossing, not the low bulb
     assert _buttock_height(np.array([4.0, 3.5, 3.2, 3.0]), heights,
                            3.0) == 0.0      # whole section wider: bottom
     assert np.isnan(_buttock_height(y, heights, 99.0))
@@ -36,6 +38,67 @@ def test_buttock_height_bulb_section_takes_topmost_crossing():
     assert _buttock_height(np.array([np.nan, 1.0, np.nan, 2.0]),
                            heights, 1.5) == 2.0
     assert np.isnan(_buttock_height(np.array([np.nan] * 4), heights, 1.0))
+
+
+def test_dense_section_keeps_parallel_midbody_to_the_top():
+    """The parallel midbody used to be truncated where the half-breadth
+    first stopped increasing (the single-valued z(y) fairing dropped
+    every repeated abscissa): the section must reach the top tabulated
+    level at exactly the moulded half-breadth, with a straight vertical
+    run in between."""
+    raw = raw60()
+    x = np.asarray(raw["stations"], dtype=float)
+    heights = np.asarray(raw["heights"], dtype=float)
+    yw = np.asarray(raw["half_breadths"], dtype=float)
+    i = int(np.argmin(np.abs(x - 140.0)))
+    y_sec, z_sec = _dense_section(heights, yw[i])
+    assert abs(z_sec.max() - heights[-1]) < 1e-9
+    assert abs(y_sec.max() - 22.5) < 1e-9          # no overshoot
+    vertical = np.abs(y_sec - y_sec.max()) < 1e-9
+    assert vertical.sum() >= 8                      # a real vertical run
+    assert z_sec[vertical].max() > 20.0             # reaches the top
+
+
+def test_dense_section_passes_through_every_offset():
+    raw = raw60()
+    heights = np.asarray(raw["heights"], dtype=float)
+    yw = np.asarray(raw["half_breadths"], dtype=float)
+    for i in range(1, yw.shape[0] - 1):
+        y_sec, z_sec = _dense_section(heights, yw[i])
+        for yy, zz in zip(yw[i], heights):
+            if yy <= 1e-12:
+                continue
+            d = np.hypot(y_sec - yy, z_sec - zz).min()
+            assert d < 1e-9, (i, yy, zz, d)
+
+
+def test_pchip_curve_handles_a_multivalued_section():
+    """A bulb/overhang visits one half-breadth twice; both branches must
+    survive (the old single-valued fairing kept only the first)."""
+    z = np.array([0.0, 1.0, 2.0, 3.0, 4.0, 5.0])
+    y = np.array([8.0, 4.0, 2.0, 4.0, 6.0, 7.0])
+    y_sec, z_sec = _dense_section(z, y)
+    assert y_sec.min() >= 2.0 - 1e-12 and y_sec.max() <= 8.0 + 1e-12
+    assert z_sec.min() >= 0.0 - 1e-12 and z_sec.max() <= 5.0 + 1e-12
+    # points exist on both sides of the narrowest half-breadth
+    assert (np.abs(y_sec - 3.0) < 0.5).sum() >= 2
+    narrow = z_sec[y_sec < 3.0]
+    assert narrow.min() < 2.0 and narrow.max() > 2.0   # both branches kept
+
+
+def test_pchip_curve_is_sampling_density_independent():
+    """The same offsets give the same geometry at factor 4 and 16."""
+    pts = np.array([[0.0, 0.0], [1.0, 0.6], [3.0, 1.0], [6.0, 4.0],
+                    [7.0, 8.0]])
+    coarse = pchip_curve(pts, factor=4)
+    fine = pchip_curve(pts, factor=16)
+    for p in pts:                       # exact at the offsets
+        assert np.hypot(coarse[:, 0] - p[0], coarse[:, 1] - p[1]).min() < 1e-12
+        assert np.hypot(fine[:, 0] - p[0], fine[:, 1] - p[1]).min() < 1e-12
+    # maximum departure between the two samplings is a chord error
+    d = np.hypot(coarse[:, None, 0] - fine[None, :, 0],
+                 coarse[:, None, 1] - fine[None, :, 1]).min(axis=1).max()
+    assert d < 5e-3
 
 
 def test_draw_lines_plan_writes_png(tmp_path):

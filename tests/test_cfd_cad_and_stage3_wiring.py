@@ -152,6 +152,15 @@ def test_cad_layout_dxf_and_svg_unified_scale_datum_alignment(tmp_path: Path):
     }
     assert expected_layers <= {layer.dxf.name for layer in doc.layers}
 
+    # 2026-12-07: the engineering DXF carries the same ISO line-weight
+    # hierarchy as the PNG sheet (heavy DWL, medium stations, light grid)
+    lw = {layer.dxf.name: layer.dxf.lineweight for layer in doc.layers}
+    assert lw["DWL"] == 50
+    assert lw["SECTIONS"] == 30
+    assert lw["WATERLINES"] == lw["BUTTOCKS"] == 25
+    assert lw["GRID"] == 15
+    assert doc.header["$LWDISPLAY"] == 1
+
     msp = doc.modelspace()
     scale = 1000.0 / float(spec_dxf.scale_denom)
 

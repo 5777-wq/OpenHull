@@ -12,6 +12,14 @@ carries.  Curves are connected with a hand-written Fritsch-Carlson
 monotone cubic (PCHIP): exact at the offsets, fair between them, no
 scipy dependency (AGENTS.md §8).
 
+Station sections are drawn as chord-length-parameterised 2-D curves,
+not as height-over-half-breadth single-valued curves (2026-12-07): a
+parallel midbody has the same half-breadth over many metres of height
+and a flared or bulbous section can cross one half-breadth twice, so
+the single-valued form used to drop most of its points and turn the
+bilge into a kink.  Buttock heights are read off the same fair section
+curve instead of straight lines between tabulated waterlines.
+
 See AGENTS.md §8 (third-party packages limited to numpy, matplotlib,
 ezdxf, pyyaml, pytest).
 """
@@ -54,22 +62,23 @@ def save_offsets_csv(table: OffsetsTable, path: str) -> str:
     return text
 
 
-def pchip(x: np.ndarray, y: np.ndarray, factor: int = 8) -> tuple:
-    """Fritsch–Carlson monotone cubic interpolation, dense output.
+def _pchip_slopes(x: np.ndarray, y: np.ndarray) -> tuple:
+    """Fritsch–Carlson knot abscissae, ordinates and slopes.
 
-    Passes exactly through every data point and connects the points
-    with C1 arcs that do not overshoot between them — the drawing-board
-    definition of a fair line: exact at the offsets, fair between them.
+    The shared core of :func:`pchip` and the parametric curve densifier:
+    duplicated abscissae are dropped, and the shape-preserving tangent
+    rule (``m_k = 0`` at local extrema, weighted harmonic mean
+    elsewhere) keeps the interpolant inside the data range — a hull
+    line never bulges outside its own offsets.
 
-    Returns (xq, yq) with `factor` sub-intervals per original segment.
+    Returns ``(x, y, m)`` with strictly increasing ``x``.
     """
     x = np.asarray(x, dtype=float)
     y = np.asarray(y, dtype=float)
     keep = np.concatenate(([True], np.diff(x) > 0.0))
     x, y = x[keep], y[keep]          # drop duplicated abscissae
-    if y.size < 3:                   # too few points: fall back to linear
-        xq = np.linspace(x[0], x[-1], (max(y.size - 1, 1)) * factor + 1)
-        return xq, np.interp(xq, x, y)
+    if y.size < 3:
+        return x, y, np.zeros_like(y)
     h = np.diff(x)
     delta = np.diff(y) / h
 
@@ -94,6 +103,23 @@ def pchip(x: np.ndarray, y: np.ndarray, factor: int = 8) -> tuple:
     elif delta[-1] * delta[-2] <= 0.0 and \
             abs(m[-1]) > abs(3.0 * delta[-1]):
         m[-1] = 3.0 * delta[-1]
+    return x, y, m
+
+
+def pchip(x: np.ndarray, y: np.ndarray, factor: int = 8) -> tuple:
+    """Fritsch–Carlson monotone cubic interpolation, dense output.
+
+    Passes exactly through every data point and connects the points
+    with C1 arcs that do not overshoot between them — the drawing-board
+    definition of a fair line: exact at the offsets, fair between them.
+
+    Returns (xq, yq) with `factor` sub-intervals per original segment.
+    """
+    x, y, m = _pchip_slopes(x, y)
+    if y.size < 3:                   # too few points: fall back to linear
+        xq = np.linspace(x[0], x[-1], (max(y.size - 1, 1)) * factor + 1)
+        return xq, np.interp(xq, x, y)
+    h = np.diff(x)
 
     xq = np.empty(y.size + (y.size - 1) * (factor - 1))
     yq = np.empty_like(xq)
@@ -113,17 +139,84 @@ def pchip(x: np.ndarray, y: np.ndarray, factor: int = 8) -> tuple:
     return xq, yq
 
 
-def _dense_section(z: np.ndarray, y: np.ndarray, factor: int = 5):
-    """Dense (half-breadth, height) pairs of one station section."""
+def pchip_curve(points: np.ndarray, *, factor: int = 8,
+                max_step: float | None = None) -> np.ndarray:
+    """Dense fair curve through 2-D/3-D points, chord-length based.
+
+    A station section is a curve in the (half-breadth, height) plane:
+    it may run vertically along a parallel midbody (constant
+    half-breadth) and a bulbous or flared section can visit the same
+    half-breadth twice.  Parameterising by half-breadth — as the
+    pre-2026-12-07 code did — silently dropped every non-increasing
+    point and turned the bilge into a straight kink.  Chord length is
+    monotone along the polyline by construction, so every tabulated
+    point survives and the interpolant is shape-preserving in each
+    coordinate (no overshoot outside the offsets).
+
+    Args:
+        points: (N, D) polyline through the offsets, in metres.
+        factor: sub-intervals per original segment when ``max_step`` is
+            not given.
+        max_step: optional target arc length per output segment, in
+            metres; overrides ``factor`` (used for DXF export, where
+            the curve must read smooth at any zoom).
+
+    Returns:
+        (M, D) dense points, starting and ending at the input ends.
+    """
+    p = np.asarray(points, dtype=float)
+    if p.ndim != 2 or p.shape[0] == 0:
+        return p
+    # drop consecutive duplicates (a repeated station-level pair would
+    # give the parameterisation a zero-length segment)
+    keep = np.ones(p.shape[0], dtype=bool)
+    if p.shape[0] > 1:
+        keep[1:] = np.linalg.norm(np.diff(p, axis=0), axis=1) > 1e-12
+    p = p[keep]
+    if p.shape[0] < 3:
+        return p
+    seg = np.linalg.norm(np.diff(p, axis=0), axis=1)
+    t = np.concatenate(([0.0], np.cumsum(seg)))
+    t /= t[-1]
+
+    slopes = [_pchip_slopes(t, p[:, d])[2] for d in range(p.shape[1])]
+    out = [p[0]]
+    for k in range(p.shape[0] - 1):
+        h = t[k + 1] - t[k]
+        n = (max(2, int(np.ceil(seg[k] / max_step)))
+             if max_step else factor)
+        for tt in np.linspace(0.0, 1.0, n + 1)[1:]:
+            h00 = 2.0 * tt**3 - 3.0 * tt**2 + 1.0
+            h10 = tt**3 - 2.0 * tt**2 + tt
+            h01 = -2.0 * tt**3 + 3.0 * tt**2
+            h11 = tt**3 - tt**2
+            out.append(np.array([
+                h00 * p[k, d] + h10 * h * slopes[d][k]
+                + h01 * p[k + 1, d] + h11 * h * slopes[d][k + 1]
+                for d in range(p.shape[1])
+            ]))
+    return np.asarray(out)
+
+
+def _dense_section(z: np.ndarray, y: np.ndarray, factor: int = 5,
+                   max_step: float | None = None):
+    """Dense (half-breadth, height) pairs of one station section.
+
+    The section is faired as a 2-D curve parameterised by chord length
+    (see :func:`pchip_curve`), so a vertical parallel midbody and a
+    multi-valued (bulbous / flared) section both survive intact.
+    """
+    z = np.asarray(z, dtype=float)
+    y = np.asarray(y, dtype=float)
     nz = np.nonzero(y > 1e-12)[0]
-    if nz.size < 3:
+    if nz.size < 2:
         return y, z
     i0, i1 = nz[0], nz[-1]
-    yq, zq = pchip(y[i0:i1 + 1], z[i0:i1 + 1], factor=factor)
+    dense = pchip_curve(np.column_stack([y[i0:i1 + 1], z[i0:i1 + 1]]),
+                        factor=factor, max_step=max_step)
     if i0 > 0:
-        yq = np.concatenate(([0.0], yq))
-        zq = np.concatenate(([z[i0 - 1]], zq))
-    return yq, zq
+        dense = np.vstack(([0.0, z[i0 - 1]], dense))
+    return dense[:, 0], dense[:, 1]
 
 
 def _buttock_height(y_col: np.ndarray, heights: np.ndarray,
@@ -139,6 +232,11 @@ def _buttock_height(y_col: np.ndarray, heights: np.ndarray,
     (the offset line runs on the shell, effectively along the flat
     bottom), and NaN when the section never reaches ``target`` or has
     no usable (finite) entries.
+
+    Crossings are read off the fair parametric section curve rather
+    than straight lines between tabulated waterlines (2026-12-07), so
+    the derived buttock height varies smoothly from station to
+    station.
     """
     m = ~np.isnan(y_col)
     if m.sum() < 1:
@@ -148,21 +246,59 @@ def _buttock_height(y_col: np.ndarray, heights: np.ndarray,
         return 0.0          # whole section wider: line runs on the bottom
     if target > y.max():
         return float("nan")
-    for k in range(y.size - 1, 0, -1):      # topmost crossing first
-        if y[k - 1] < target <= y[k] or y[k] < target <= y[k - 1]:
-            # linear interpolation between the two bracketing levels
-            z0, z1, y0, y1 = z[k - 1], z[k], y[k - 1], y[k]
-            return float(z0 + (target - y0) * (z1 - z0) / (y1 - y0))
-    return float("nan")
+    if y.size < 2:
+        return float("nan")
+    yq, zq = _dense_section(z, y)
+    d = yq - target
+    best: float | None = None
+    for k in range(d.size):
+        if abs(d[k]) <= 1e-12:
+            zc = float(zq[k])
+        elif k + 1 < d.size and d[k] * d[k + 1] < 0.0:
+            zc = float(zq[k] + (target - yq[k]) * (zq[k + 1] - zq[k])
+                       / (yq[k + 1] - yq[k]))
+        else:
+            continue
+        best = zc if best is None else max(best, zc)
+    if best is None:
+        # numerical fallback: linear bracket search between levels
+        for k in range(y.size - 1, 0, -1):
+            if y[k - 1] < target <= y[k] or y[k] < target <= y[k - 1]:
+                z0, z1, y0, y1 = z[k - 1], z[k], y[k - 1], y[k]
+                return float(z0 + (target - y0) * (z1 - z0) / (y1 - y0))
+        return float("nan")
+    return best
 
 
-def _dense_buttock(x: np.ndarray, z_at: np.ndarray, factor: int = 6):
-    """Dense (x, z) pairs of one buttock line over its valid span."""
-    valid = ~np.isnan(z_at)
-    if valid.sum() < 3:
-        return x, z_at
-    i0, i1 = int(np.argmax(valid)), x.size - 1 - int(np.argmax(valid[::-1]))
-    return pchip(x[i0:i1 + 1], z_at[i0:i1 + 1], factor=factor)
+def _buttock_runs(x: np.ndarray, z_at: np.ndarray, factor: int = 6,
+                  max_step: float | None = None) -> list:
+    """Fair (x, z) runs of one buttock line, split at NaN gaps.
+
+    A buttock leaves the shell where the station becomes narrower than
+    its target width (bow/stern): those spans are NaN.  Splitting into
+    contiguous runs lets the visible pieces be drawn instead of the
+    whole line collapsing when one gap poisons the spline.
+    """
+    x = np.asarray(x, dtype=float)
+    z_at = np.asarray(z_at, dtype=float)
+    valid = np.isfinite(z_at)
+    runs: list = []
+    i = 0
+    n = x.size
+    while i < n:
+        if not valid[i]:
+            i += 1
+            continue
+        j = i
+        while j + 1 < n and valid[j + 1]:
+            j += 1
+        pts = np.column_stack([x[i:j + 1], z_at[i:j + 1]])
+        if pts.shape[0] >= 3:
+            runs.append(pchip_curve(pts, factor=factor, max_step=max_step))
+        elif pts.shape[0] == 2:
+            runs.append(pts)
+        i = j + 1
+    return runs
 
 
 def draw_lines_plan(raw: dict, path: str, *,
@@ -184,7 +320,10 @@ def draw_lines_plan(raw: dict, path: str, *,
     :mod:`openhull.intersections`: stations on the body plan (plus
     diagonals, drawn as slanted body-plan lines), waterlines on the
     half-breadth plan, buttocks on the sheer view.  When ``None`` the
-    rendering is unchanged (legacy behaviour, byte-for-byte logic).
+    table itself is faired (parametric station sections, buttock runs
+    split at gaps, ISO line weights) — deterministic, but no longer
+    the pre-2026-12-07 geometry, which truncated parallel-midbody
+    sections.
 
     Body plan upper left (fore body right / aft body left of the
     centreline), sheer view with 25/50/75 % buttock lines upper right,
@@ -214,6 +353,9 @@ def draw_lines_plan(raw: dict, path: str, *,
     z_top = float(heights[i_dwl])        # 1.00 T = design waterline
     z_max = float(heights[-1])           # top drawn waterline
     half = float(np.nanmax(yw[:, i_dwl]))  # max half breadth on the DWL
+    # reference-line thinning for dense skins: 53 body-plan rules read
+    # as hatching, not as a grid
+    wl_stride = max(1, -(-(heights.size - 1) // 12))
     xi = x / lpp
 
     fig = plt.figure(figsize=(15.0, 8.0), dpi=dpi, facecolor="white")
@@ -231,7 +373,7 @@ def draw_lines_plan(raw: dict, path: str, *,
 
     for ax in (ax_body, ax_sheer, ax_plan):
         ax.set_facecolor("white")
-        ax.grid(True, color="0.87", linewidth=0.4, linestyle="--")
+        ax.grid(True, color="0.90", linewidth=0.25, linestyle="--")
         for spine in ax.spines.values():
             spine.set_color("black")
             spine.set_linewidth(0.7)
@@ -243,11 +385,11 @@ def draw_lines_plan(raw: dict, path: str, *,
             p3 = np.asarray(rec["points"], dtype=float)
             side = 1.0 if float(rec["value"]) >= lpp / 2 else -1.0
             ax_body.plot(side * np.abs(p3[:, 1]), p3[:, 2],
-                         color="black", linewidth=0.8)
+                         color="black", linewidth=0.7)
         for rec in grouped["diagonals"]:
             p3 = np.asarray(rec["points"], dtype=float)
             ax_body.plot(np.abs(p3[:, 1]), p3[:, 2], color="black",
-                         linewidth=0.8, linestyle=(0, (6, 2, 1, 2)))
+                         linewidth=0.7, linestyle=(0, (6, 2, 1, 2)))
             ax_body.annotate(rec["label"].replace("DG", "DG "),
                              (float(np.abs(p3[-1, 1])), float(p3[-1, 2])),
                              xytext=(3, 0), textcoords="offset points",
@@ -260,15 +402,16 @@ def draw_lines_plan(raw: dict, path: str, *,
                     continue
                 side = 1.0 if x[i] >= lpp / 2 else -1.0
                 ax_body.plot(side * y_sec, z_sec, color="black",
-                             linewidth=0.8)
+                             linewidth=0.7)
                 continue
             y_sec, z_sec = _dense_section(heights, yw[i])
             side = 1.0 if xi[i] >= 0.5 else -1.0
-            ax_body.plot(side * y_sec, z_sec, color="black", linewidth=0.8)
-    ax_body.axhline(z_top, color="black", linewidth=1.1)
+            ax_body.plot(side * y_sec, z_sec, color="black", linewidth=0.7)
+    ax_body.axhline(z_top, color="black", linewidth=1.4)
     ax_body.axvline(0.0, color="black", linewidth=0.7)
-    for h in heights[1:-1]:   # waterline reference lines
-        ax_body.axhline(h, color="0.78", linewidth=0.35, linestyle=":")
+    for h in heights[1:-1:wl_stride]:   # waterline reference lines
+        ax_body.axhline(h, color="0.85", linewidth=0.30,
+                        linestyle=(0, (1, 2)))
     ax_body.annotate("DWL", (-half * 1.02, z_top), xytext=(2, 2),
                      textcoords="offset points", fontsize=6.5,
                      color="black", ha="left")
@@ -282,7 +425,7 @@ def draw_lines_plan(raw: dict, path: str, *,
 
     # ---- sheer view (upper right): DWL, perpendiculars, buttocks ----
     ax_sheer.plot([0.0, lpp], [z_top, z_top], color="black",
-                  linewidth=1.2)
+                  linewidth=1.4)
     ax_sheer.annotate("DWL", (0.35 * lpp, z_top), xytext=(0, 3),
                       textcoords="offset points", fontsize=6.5,
                       color="black", ha="center")
@@ -295,7 +438,7 @@ def draw_lines_plan(raw: dict, path: str, *,
             p3 = np.asarray(rec["points"], dtype=float)
             ls = ((0, (5, 2)), (0, (2, 1.5)), (0, (7, 2, 1, 2)))[k % 3]
             ax_sheer.plot(p3[:, 0], p3[:, 2], color="black",
-                          linewidth=0.8, linestyle=ls)
+                          linewidth=0.5, linestyle=ls)
             ax_sheer.annotate(rec["label"], (float(p3[-1, 0]),
                                              float(p3[-1, 2])),
                               xytext=(4, 0), textcoords="offset points",
@@ -306,8 +449,9 @@ def draw_lines_plan(raw: dict, path: str, *,
             target = frac * half
             z_at = np.array([_buttock_height(yw[i], heights, target)
                              for i in range(x.size)])
-            xq, zq = _dense_buttock(x, z_at)
-            ax_sheer.plot(xq, zq, color="black", linewidth=0.8, linestyle=ls)
+            for run in _buttock_runs(x, z_at):
+                ax_sheer.plot(run[:, 0], run[:, 1], color="black",
+                              linewidth=0.5, linestyle=ls)
             if not np.isnan(z_at[-1]):
                 ax_sheer.annotate(f"{int(frac * 100)}%", (lpp, z_at[-1]),
                                   xytext=(4, 0), textcoords="offset points",
@@ -327,8 +471,10 @@ def draw_lines_plan(raw: dict, path: str, *,
             h = float(rec["value"])
             dashed = h > z_top + 1e-9
             xq, yq = p3[:, 0], p3[:, 1]
+            on_dwl = abs(h - z_top) <= 1e-9
             ax_plan.plot(xq, yq, color="black",
-                         linewidth=0.9 if not dashed else 0.55,
+                         linewidth=1.4 if on_dwl else (
+                             0.5 if not dashed else 0.4),
                          linestyle="-" if not dashed else (0, (3, 2)))
             frac = round(h / z_top, 3)
             if abs(frac - 1.0) <= 1e-9 or frac in _WL_LABELS:
@@ -349,8 +495,10 @@ def draw_lines_plan(raw: dict, path: str, *,
                 continue
             h = heights[j]
             dashed = h > z_top + 1e-9
+            on_dwl = abs(h - z_top) <= 1e-9
             ax_plan.plot(u, v, color="black",
-                         linewidth=0.9 if not dashed else 0.55,
+                         linewidth=1.4 if on_dwl else (
+                             0.5 if not dashed else 0.4),
                          linestyle="-" if not dashed else (0, (3, 2)))
         for frac in (0.075, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5):
             j = int(np.argmin(np.abs(heights - frac * z_top)))
@@ -365,19 +513,25 @@ def draw_lines_plan(raw: dict, path: str, *,
                              xytext=(0, 3), textcoords="offset points",
                              fontsize=6.5, color="black", ha="center")
     else:
-        # label thinning (v1.10.0 dense skins): a 53-column dense grid
-        # would stack 52 waterline labels at the bow - keep at most
-        # nine, always including the design waterline itself
-        stride = max(1, -(-(heights.size - 1) // 9))
+        # waterline thinning (v1.10.0 dense skins): a 53-column dense
+        # grid drawn in full merges into a black band at the deck edge.
+        # Keep at most ~13 lines, always including the design waterline
+        # and the top tabulated layer; labels thin a little harder.
+        stride = max(1, -(-(heights.size - 1) // 12))
+        label_stride = max(1, -(-(heights.size - 1) // 9))
         for j in range(1, heights.size):
             h = heights[j]
+            frac = round(h / z_top, 3)
+            on_dwl = abs(frac - 1.0) <= 1e-9
+            if j % stride and not on_dwl and j != heights.size - 1:
+                continue
             xq, yq = pchip(x, yw[:, j], factor=8)
             dashed = h > z_top + 1e-9        # above-waterline layers
             ax_plan.plot(xq, yq, color="black",
-                         linewidth=0.9 if not dashed else 0.6,
+                         linewidth=1.4 if on_dwl else (
+                             0.5 if not dashed else 0.4),
                          linestyle="-" if not dashed else (0, (3, 2)))
-            frac = round(h / z_top, 3)
-            if j % stride and abs(frac - 1.0) > 1e-9:
+            if j % label_stride and not on_dwl:
                 continue
             # label at the waterline's bow end (the polyline branch's
             # scheme): the fan of ends separates the labels vertically
@@ -392,7 +546,7 @@ def draw_lines_plan(raw: dict, path: str, *,
             ax_plan.annotate(label, (x_lab_j, y_lab), xytext=(0, 3),
                              textcoords="offset points", fontsize=6.5,
                              color="black", ha="center")
-    ax_plan.axhline(half, color="black", linewidth=0.5)
+    ax_plan.axhline(half, color="black", linewidth=0.35)
     ax_plan.set_xlim(-lpp * 0.02, lpp * 1.08)
     ax_plan.set_ylim(-half * 0.14, half * 1.12)
     ax_plan.set_title("Half-breadth plan  (waterlines, station 0 = AP)",
@@ -422,8 +576,9 @@ def draw_lines_plan(raw: dict, path: str, *,
 # ---------------------------------------------------------------------------
 
 #: DXF layer plan: name -> (aci colour, description).  DIAGONALS is
-#: created only when intersection curves are supplied (lines-plan curves upgrade), so
-#: legacy output (curves=None) stays byte-identical to task 2.7.
+#: created only when intersection curves are supplied (lines-plan
+#: curves upgrade); the table-only export keeps the task-2.7 layer
+#: set but now carries fair parametric curves and layer line weights.
 DXF_LAYERS = {
     "FRAME": (7, "sheet frame and title block"),
     "SECTIONS": (7, "body-plan station sections"),
@@ -434,6 +589,13 @@ DXF_LAYERS = {
     "DWL": (5, "design waterline (heavy)"),
     "GRID": (253, "reference grid lines (light)"),
     "LABELS": (7, "view titles, notes, station labels"),
+}
+
+#: layer line weights, 1/100 mm (ISO 128 hierarchy).  The DWL carries
+#: the same 0.50 mm as the heavy entity line used on the sheet.
+_LAYER_LINEWEIGHTS = {
+    "FRAME": 25, "SECTIONS": 25, "WATERLINES": 18, "BUTTOCKS": 18,
+    "DIAGONALS": 18, "DECK": 35, "DWL": 50, "GRID": 9, "LABELS": 18,
 }
 
 
@@ -458,8 +620,9 @@ def save_lines_plan_dxf(
     plane-surface intersection curves - station curves on the body
     plan, slanted DIAGONALS there too, real buttocks on the sheer
     view, real waterlines on the half-breadth plan.  With ``None``
-    (default) the drawing is the legacy table-fitted one, byte for
-    byte, and the DIAGONALS layer is not created.
+    (default) the drawing is the table-fitted one (fair parametric
+    sections, chord-densified polylines, ISO layer weights) and the
+    DIAGONALS layer is not created.
 
     All TEXT entities are pure ASCII on purpose: AutoCAD opens the
     file with no font-substitution surprises regardless of locale
@@ -484,12 +647,17 @@ def save_lines_plan_dxf(
         grouped = curves_for_drawing(list(curves))
 
     doc = ezdxf.new(dxf_version, setup=True)
+    doc.header["$LWDISPLAY"] = 1          # show the layer line weights
     msp = doc.modelspace()
     layers = dict(DXF_LAYERS)
     if grouped is None:
         layers.pop("DIAGONALS", None)
     for name, (aci, _descr) in layers.items():
         doc.layers.add(name, color=aci)
+        # 1/100 mm layer line weights (ISO 128 hierarchy: heavy DWL
+        # 0.50, deck 0.35, sections 0.25, offsets 0.18, grid 0.09)
+        doc.layers.get(name).dxf.lineweight = _LAYER_LINEWEIGHTS.get(
+            name, 25)
 
     x = np.asarray(raw["stations"], dtype=float)
     heights = np.asarray(raw["heights"], dtype=float)
@@ -503,6 +671,7 @@ def save_lines_plan_dxf(
     z_top = float(heights[i_dwl])
     z_max = float(heights[-1])
     half = float(np.nanmax(yw[:, i_dwl]))
+    wl_stride = max(1, -(-(heights.size - 1) // 12))
 
     # ---- sheet frame and title strip ---------------------------------
     W, H = 420.0, 297.0
@@ -579,7 +748,7 @@ def save_lines_plan_dxf(
                    height=2.0)
     else:
         for i in range(1, x.size - 1):
-            y_sec, z_sec = _dense_section(heights, yw[i])
+            y_sec, z_sec = _dense_section(heights, yw[i], max_step=0.5)
             side = 1.0 if x[i] >= lpp / 2.0 else -1.0
             pts = [map_b(side * float(yv), float(zv))
                    for yv, zv in zip(y_sec, z_sec)]
@@ -587,7 +756,7 @@ def save_lines_plan_dxf(
     dwl_y = [(map_b(-half * 1.05, z_top)[0], map_b(-half * 1.05, z_top)[1]),
              (map_b(half * 1.05, z_top)[0], map_b(half * 1.05, z_top)[1])]
     msp.add_line(*dwl_y, dxfattribs={"layer": "DWL", "lineweight": 50})
-    for h in heights[1:-1]:
+    for h in heights[1:-1:wl_stride]:
         p0, p1 = map_b(-half, float(h)), map_b(half, float(h))
         msp.add_line(p0, p1, dxfattribs={"layer": "GRID", "linetype": "DOTTED"})
     p = map_b(-half * 1.02, z_top)
@@ -615,9 +784,9 @@ def save_lines_plan_dxf(
             target = frac * half
             z_at = np.array([_buttock_height(yw[i], heights, target)
                              for i in range(x.size)])
-            xq, zq = _dense_buttock(x, z_at)
-            _polyline([map_s(float(a), float(b)) for a, b in zip(xq, zq)],
-                      "BUTTOCKS", linetype=lt)
+            for run in _buttock_runs(x, z_at, max_step=0.5):
+                _polyline([map_s(float(a), float(b))
+                           for a, b in run], "BUTTOCKS", linetype=lt)
             if not np.isnan(z_at[-1]):
                 p = map_s(lpp, float(z_at[-1]))
                 _label(f"{int(frac * 100)}%", p[0] + 1.0, p[1] - 1.0,
@@ -641,9 +810,15 @@ def save_lines_plan_dxf(
                       "WATERLINES",
                       linetype="DASHED" if dashed else None)
     else:
+        stride = max(1, -(-(heights.size - 1) // 12))
         for j in range(1, heights.size):
             h = float(heights[j])
-            xq, yq = pchip(x, yw[:, j], factor=8)
+            on_dwl = abs(h - z_top) <= 1e-9
+            if j % stride and not on_dwl and j != heights.size - 1:
+                continue
+            dense = pchip_curve(np.column_stack([x, yw[:, j]]),
+                                max_step=0.5)
+            xq, yq = dense[:, 0], dense[:, 1]
             dashed = h > z_top + 1e-9
             _polyline([map_p(float(a), float(b)) for a, b in zip(xq, yq)],
                       "WATERLINES", linetype="DASHED" if dashed else None)

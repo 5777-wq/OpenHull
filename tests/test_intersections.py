@@ -316,6 +316,15 @@ def test_a8_full_lines_plan_batch_within_budget(mesh, table):
 # ---------------------------------------------------------------------------
 
 def test_a9_legacy_dxf_bytes_unchanged(raw_grid, tmp_path):
+    """Deterministic snapshot of the table-only lines-plan export.
+
+    Golden regenerated 2026-12-07 for the fairing change (parametric
+    station sections, buttock runs split at NaN gaps, chord-densified
+    polylines, layer line weights): the pre-change golden pinned output
+    that truncated every parallel-midbody section where the
+    half-breadth first stopped increasing.  The anchor now pins
+    determinism of the new export, not the retired geometry.
+    """
     path = save_lines_plan_dxf(raw_grid, str(tmp_path / "legacy.dxf"),
                                title="Lines plan")
     got = _entities_section(_normalise(Path(path).read_bytes()))

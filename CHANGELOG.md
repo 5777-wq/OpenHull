@@ -4,6 +4,27 @@ All notable changes to OpenHull are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/); versioning
 is semantic (MAJOR.MINOR.PATCH).
 
+## [Unreleased]
+
+### Fixed
+
+- **Lines-plan fairing (table-only drawing path)** — station sections
+  are now chord-length-parameterised curves instead of
+  height-over-half-breadth single-valued curves.  A parallel midbody
+  holds the same half-breadth over many metres of height, so the old
+  fairing dropped every repeated point and truncated the midbody
+  section at z = 4.13 m (Series 60 parent) instead of drawing it to the
+  top tabulated level; bulbous or flared sections that cross one
+  half-breadth twice lost a branch.  Buttock heights are read off the
+  same fair section, and buttock runs are split at NaN gaps instead of
+  collapsing the whole line.  DXF offsets are sampled at ≤ 0.5 m chord
+  and carry an ISO layer line-weight hierarchy (DWL 0.50 mm, sections
+  0.25, waterlines/buttocks 0.18, grid 0.09); the PNG sheet gets the
+  same hierarchy, and the engineering DXF export (cad_layout) snaps
+  its layer widths to the ISO series with `$LWDISPLAY` on.  The
+  table-only DXF golden was regenerated with the change
+  (`test_a9_legacy_dxf_bytes_unchanged`).
+
 ## [1.12.0] - 2026-12-05
 
 The 2.0 blueprint's Stage 0–4 all land in this release: the project

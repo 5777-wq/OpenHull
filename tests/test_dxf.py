@@ -76,3 +76,32 @@ def test_dxf_non_ascii_title_is_ascii_folded(tmp_path):
              if e.dxftype() == "TEXT"]
     assert all(t.isascii() for t in texts)
     assert any("lines plan" in t for t in texts)
+
+
+def test_dxf_layers_carry_the_iso_lineweight_hierarchy(dxf_path):
+    """2026-12-07 fairing change: the sheet must print with a line
+    hierarchy (heavy 0.50 mm, sections 0.25, offsets 0.18, grid 0.09),
+    not one uniform hairline."""
+    doc = ezdxf.readfile(str(dxf_path))
+    lw = {layer.dxf.name: layer.dxf.lineweight for layer in doc.layers}
+    assert lw["DWL"] == 50
+    assert lw["SECTIONS"] == 25
+    assert lw["WATERLINES"] == lw["BUTTOCKS"] == 18
+    assert lw["GRID"] == 9
+
+
+def test_dxf_curves_are_densely_sampled(dxf_path):
+    """A LWPOLYLINE is only smooth at CAD zoom if it is sampled finely:
+    the fairing change targets <= 0.5 m in model space, i.e. a couple of
+    sheet millimetres, so every offset curve must carry far more than
+    the old 8-points-per-interval count."""
+    doc = ezdxf.readfile(str(dxf_path))
+    msp = doc.modelspace()
+    per_layer: dict[str, list[int]] = {}
+    for e in msp:
+        if e.dxftype() == "LWPOLYLINE":
+            per_layer.setdefault(e.dxf.layer, []).append(
+                len(e.get_points()))
+    assert min(per_layer["SECTIONS"]) >= 40
+    assert min(per_layer["WATERLINES"]) >= 200
+    assert min(per_layer["BUTTOCKS"]) >= 200

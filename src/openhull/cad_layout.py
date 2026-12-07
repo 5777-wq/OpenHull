@@ -77,6 +77,22 @@ _CAD_LAYERS: dict[str, tuple[int, str, float]] = {
     "LABELS": (7, "#111827", 0.20),
 }
 
+#: DXF lineweight values allowed by the format, in 1/100 mm (ISO 128
+#: series).  AutoCAD rejects arbitrary values, so each layer's design
+#: width snaps to the nearest entry.
+_DXF_LINEWEIGHTS = (0, 5, 9, 13, 15, 18, 20, 25, 30, 35, 40, 50, 53,
+                    60, 70, 80, 90, 100, 106, 120, 140, 158, 200)
+
+
+def _dxf_lineweight(width_mm: float) -> int:
+    """Snap a design line width (mm) to the nearest DXF lineweight.
+
+    Ties round to the heavier line (ISO 128 prefers the heavier of two
+    adjacent weights for a principal line): 0.45 mm -> 0.50 mm.
+    """
+    target = int(round(width_mm * 100.0))
+    return min(_DXF_LINEWEIGHTS, key=lambda v: (abs(v - target), -v))
+
 
 @dataclass(frozen=True)
 class LinesSheetSpec:
@@ -683,9 +699,11 @@ def save_engineering_lines_dxf(
         title=title, curves=curves, principals=principals,
     )
     doc = ezdxf.new(dxf_version, setup=True)
+    doc.header["$LWDISPLAY"] = 1          # show the layer line weights
     msp = doc.modelspace()
     for lname, (aci, _hex, _w) in _CAD_LAYERS.items():
         doc.layers.add(lname, color=aci)
+        doc.layers.get(lname).dxf.lineweight = _dxf_lineweight(_w)
 
     for layer, x0, y0, x1, y1, dashed in prim["lines"]:
         attribs: dict[str, Any] = {"layer": layer}
