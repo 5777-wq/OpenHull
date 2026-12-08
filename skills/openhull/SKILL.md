@@ -36,13 +36,14 @@ UV_DEFAULT_INDEX=https://pypi.org/simple   uv tool install "git+https://github.c
 pip install "git+https://github.com/5777-wq/OpenHull@v1.12.0"
 ```
 
-**MCP 形态**（v1.7.0 起，v1.12.0 工具面 23 项）：若所在 harness 支持
-MCP（Codex、ZCode、Claude、DeepSeek 等），可加 `--extra mcp` 安装，
-再把 `openhull-mcp` 注册为 stdio 服务器（配置片段见仓库 `docs/mcp.md`）
-——工具名 `openhull_check / openhull_run / openhull_optimize /
+**MCP 形态**（v1.7.0 起；当前 main 26 项，v1.12.0 发布时 23 项）：若所在
+harness 支持 MCP（Codex、ZCode、Claude、DeepSeek 等），可加 `--extra mcp`
+安装，再把 `openhull-mcp` 注册为 stdio 服务器（配置片段见仓库
+`docs/mcp.md`）——工具名 `openhull_check / openhull_run / openhull_optimize /
 openhull_rao / openhull_version / openhull_calcbook /
 openhull_energy_efficiency` 与全部 `openhull_hull_*` 句柄工具
-（注册/型线/浮态/IGES/模板/模型/FFD/展开/KN/装载/破舱/强度/STL/细分），
+（注册/型线/浮态/IGES/模板/模型/FFD/展开/KN/装载/破舱/强度/STL/细分/
+可拖网笼/曲率梳），另加 `openhull_fbm_probe`（.fbm 容器只读检查），
 资源 `openhull://taskbook-template`。注册后本章其余内容（任务书格式、
 纪律、解读规则）同样适用于 MCP 工具的返回值。
 
@@ -284,6 +285,10 @@ feasibility_hint`（可行域提示）；`seakeeping.speed_loss`（Kwon，域外
 - "能读 DELFTship 的 .fbm 吗？" → `fbm-probe project.fbm
   --preview p.jpg --stream s.bin` 只读容器/预览/元数据；**几何
   块尚未解**（逆向 D.5），不要承诺能导入船体几何；
+- "子进程读到乱码 / JSON 解析失败？" → 现行 main 上 CLI 在入口把
+  stdout/stderr 钉成 UTF-8，中文 Windows 的 cp936 管道也不会再
+  破坏 JSON 契约（第三方审核 P0-1，2026-12-08）；调用方仍应按
+  UTF-8 解码管道；
 - "能交叉验证阻力吗？" → v1.9.0 起**双阻力法可选**：任务书键
   `performance.resistance_method` 选 `ayre`（默认，链条与 v1.8 逐字节
   一致）或 `holtrop_mennen`（`openhull.holtrop.holtrop_mennen_power`，

@@ -22,6 +22,8 @@ from openhull.mcp_server import (
     build_server,
     taskbook_template_text,
     tool_check,
+    tool_hull_cage,
+    tool_hull_curvature,
     tool_hull_damage,
     tool_hull_kn,
     tool_hull_loading,
@@ -54,6 +56,8 @@ MCP_TOOLS = {
     "openhull_hull_subdiv",
     # energy efficiency (EEDI/EEXI/CII, 2026-12-05)
     "openhull_energy_efficiency",
+    # design loop (2026-12-08): offsets -> editable cage, comb, .fbm probe
+    "openhull_hull_cage", "openhull_hull_curvature", "openhull_fbm_probe",
 }
 
 
@@ -318,6 +322,44 @@ def test_tool_hull_kn_returns_the_cross_curve_grid(tmp_path):
     for row in kn:
         assert all(v > 0.0 for v in row)
         assert row == sorted(row)
+
+
+def test_tool_hull_cage_registers_and_reports(tmp_path):
+    ws, _w = _barge_ledger(tmp_path)
+    doc = json.loads(tool_hull_cage(
+        "barge", ctrl_u=17, ctrl_v=11, levels=3, report=True,
+        workspace=ws, output_dir=str(tmp_path / "cage")))
+    assert doc["ok"] is True, doc.get("stderr_tail")
+    res = doc["result"]
+    assert res["registered"] is True
+    assert res["symmetry"] == "port_starboard"
+    assert res["control_vertices"] > 60
+    assert res["hydrostatics"]["draft_m"] == pytest.approx(10.0)
+    # 17x11 is the count calibrated to hold the section-4 gates
+    assert abs(res["hydrostatics"]["delta"]["displacement_rel"]) < 0.01
+    assert "barge_cage.json" in doc["artifacts"]
+
+
+def test_tool_hull_curvature_reads_the_table_then_the_cage(tmp_path):
+    ws, _w = _barge_ledger(tmp_path)
+    out = str(tmp_path / "comb")
+    before = json.loads(tool_hull_curvature(
+        "barge", 50.0, workspace=ws, output_dir=out))
+    assert before["ok"] is True, before.get("stderr_tail")
+    assert before["result"]["source"] == "table"
+    assert "barge_curvature.json" in before["artifacts"]
+    assert "barge_curvature.svg" in before["artifacts"]
+
+    cage = json.loads(tool_hull_cage(
+        "barge", report=False, workspace=ws,
+        output_dir=str(tmp_path / "cage2")))
+    assert cage["ok"] is True, cage.get("stderr_tail")
+
+    after = json.loads(tool_hull_curvature(
+        "barge", 50.0, workspace=ws, output_dir=out))
+    assert after["ok"] is True, after.get("stderr_tail")
+    assert after["result"]["source"] == "cage"
+    assert after["result"]["n_points"] >= 5
 
 
 def test_tool_hull_loading_streams_the_assembly_and_stability(tmp_path):

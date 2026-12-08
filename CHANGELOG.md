@@ -36,9 +36,28 @@ is semantic (MAJOR.MINOR.PATCH).
   decompressed stream.  The geometry/entity block is explicitly not
   decoded yet (dossier D.5), so this is a read-only inspection step,
   not a hull importer.
+- **Design-loop tool surface and workbench comb** — the three new
+  commands are exposed over MCP (`openhull_hull_cage`,
+  `openhull_hull_curvature`, `openhull_fbm_probe`; 26 tools on main),
+  and the local workbench gained a 曲率梳 toggle backed by
+  `/api/hull/<id>/curvature`.  The endpoint cuts the section from the
+  registered cage when one exists, otherwise from the offsets table;
+  the comb is drawn in the body plan and on the station plane in 3D.
+  Picking a station line (2D or 3D) refocuses the comb, and a hull or
+  cage refresh invalidates it.  The page still computes nothing — every
+  point comes from the Python side.
 
 ### Fixed
 
+- **CLI stdout is UTF-8 regardless of the Windows locale** — the
+  process-boundary JSON contract broke on Chinese Windows: the child
+  encoded a character such as the em dash as cp936 (`0xA1…`) while a
+  UTF-8 caller decoded the pipe, so `run --json` stopped being valid
+  JSON at byte 153.  `cli.main` now reconfigures stdout/stderr to
+  UTF-8 at entry (the in-process `run_captured` wrappers were already
+  UTF-8), and a new test forces `PYTHONIOENCODING=cp936` so the
+  guarantee is pinned on every platform.  Found by the 2026-12-08
+  third-party review (P0-1).
 - **Lines-plan fairing (table-only drawing path)** — station sections
   are now chord-length-parameterised curves instead of
   height-over-half-breadth single-valued curves.  A parallel midbody

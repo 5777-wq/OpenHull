@@ -101,3 +101,18 @@ def test_fbm_probe_cli_extracts_preview_and_stream(tmp_path, capsys):
     assert doc["type_marker"] == 311
     assert preview_out.read_bytes() == JPEG
     assert stream_out.read_bytes() == stream
+
+
+def test_mcp_fbm_probe_writes_preview_and_stream(tmp_path):
+    from openhull.mcp_server import tool_fbm_probe
+
+    path, stream = make_fbm(tmp_path, source=b"demo.fbm")
+    doc = json.loads(tool_fbm_probe(
+        str(path), stream=True, output_dir=str(tmp_path / "probe")))
+    assert doc["ok"] is True, doc.get("stderr_tail")
+    assert doc["result"]["geometry_decoded"] is False
+    assert doc["result"]["source_path"] == "demo.fbm"
+    assert "sample_preview.jpg" in doc["artifacts"]
+    assert "sample_stream.bin" in doc["artifacts"]
+    assert (tmp_path / "probe" / "sample_preview.jpg").read_bytes() == JPEG
+    assert (tmp_path / "probe" / "sample_stream.bin").read_bytes() == stream

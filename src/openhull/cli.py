@@ -2550,6 +2550,17 @@ def _run_gui(args) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # The CLI is driven by external harnesses through subprocess pipes.
+    # On a non-UTF-8 Windows locale (e.g. cp936) a character such as the
+    # em dash would be encoded cp936 while the caller decodes UTF-8, so
+    # the stdout JSON contract breaks only on Chinese Windows.  Pin both
+    # streams to UTF-8 once at entry; run_captured() already writes
+    # through its own UTF-8 wrappers for in-process callers.
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8")
+        except (AttributeError, ValueError, OSError):
+            pass
     parser = _CliParser(
         prog="openhull",
         description="Agent-orchestrated ship preliminary design (stage 1).",

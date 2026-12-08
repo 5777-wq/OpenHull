@@ -18,6 +18,7 @@ Pins one behaviour per deferred item that this batch implements:
 """
 
 import json
+import os
 import subprocess
 import sys
 
@@ -257,3 +258,20 @@ def test_json_output_is_pure_at_the_process_boundary(tmp_path):
         capture_output=True, text=True, encoding="utf-8", timeout=300)
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["taskbook_id"] == "PURE"
+
+
+def test_json_stdout_stays_utf8_even_under_a_cp936_pipe(tmp_path):
+    """The 2026-12-08 review finding: on Chinese Windows the child
+    encoded U+2014 as cp936 0xA1..., while a UTF-8 caller decoded the
+    pipe and broke.  PYTHONIOENCODING must not be able to poison the
+    contract on ANY platform, so the test forces cp936 explicitly."""
+    path = _taskbook(tmp_path, "CP936")
+    env = dict(os.environ, PYTHONIOENCODING="cp936")
+    result = subprocess.run(
+        [sys.executable, "-m", "openhull.cli", "run", str(path),
+         "--json", "--csv-step", "0.25"],
+        capture_output=True, text=True, encoding="utf-8", timeout=300,
+        env=env)
+    assert result.returncode == 0, result.stderr
+    doc = json.loads(result.stdout)          # UTF-8 decode of the pipe
+    assert doc["taskbook_id"] == "CP936"

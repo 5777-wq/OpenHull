@@ -1092,6 +1092,49 @@ class _GuiHandler(BaseHTTPRequestHandler):
                     "mean_laplacian_roughness_m": fair["mean_laplacian_roughness_m"],
                 },
             })
+        elif action == "curvature":
+            query = self._query()
+            raw_station = query.get("station")
+            try:
+                station = float(raw_station)
+            except (TypeError, ValueError):
+                raise _ApiError(
+                    "station", str(raw_station),
+                    "a station position in m from AP",
+                    "the curvature comb needs a station plane.",
+                ) from None
+            try:
+                levels = int(query.get("levels", 3))
+            except (TypeError, ValueError):
+                raise _ApiError(
+                    "levels", str(query.get("levels")),
+                    "an integer 0..5",
+                    "Catmull-Clark level must be an integer.",
+                ) from None
+
+            def _opt_length(name: str):
+                text = query.get(name)
+                if text in (None, ""):
+                    return None
+                try:
+                    return float(text)
+                except ValueError:
+                    raise _ApiError(
+                        name, str(text), "a finite length in m",
+                        "curvature comb parameters are lengths.",
+                    ) from None
+
+            from .hull_curvature import section_curvature
+
+            net = self.server_ref.subdiv_cage(hull_id)
+            hull_obj = net if net is not None else ws.table(hull_id)
+            comb = section_curvature(
+                hull_obj, station, levels=levels,
+                scale_m=_opt_length("scale"),
+                max_comb_m=_opt_length("max"),
+                smooth=query.get("smooth", "1") != "0",
+            )
+            self._send_json({"ok": True, "hull_id": hull_id, **comb})
         elif action.startswith("export/"):
             fmt = action.removeprefix("export/").strip().lower()
             if fmt not in ("pdf", "dxf", "svg", "stl", "dwg"):

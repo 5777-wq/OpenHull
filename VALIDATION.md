@@ -1305,10 +1305,37 @@ shipped): metadata/preview/stream extraction, both identifier/marker
 flavours, bad magic, missing preview, corrupt zlib and the CLI
 `--preview`/`--stream` extraction.
 
+### Design-loop tool surface and workbench comb (2026-12-08)
+
+| Check | Measured | Anchor |
+|---|---|---|
+| MCP cage | barge ledger, 17×11: cage registered, §4 displacement gate holds (<1 %), cage JSON artifact written | `test_tool_hull_cage_registers_and_reports` |
+| MCP curvature | same ledger: source `table` before the cage exists, `cage` after it is registered; JSON + SVG artifacts | `test_tool_hull_curvature_reads_the_table_then_the_cage` |
+| MCP `.fbm` probe | synthetic envelope: `geometry_decoded` false, preview JPEG and stream bytes round-trip | `test_mcp_fbm_probe_writes_preview_and_stream` |
+| GUI route (table) | `/api/hull/s60/curvature?station=45`: ≥5 points, one tooth per point starting exactly on it, κ max > 0; a missing station refuses with `field == "station"` | `test_api_curvature_comb_table_source_and_refusal` |
+| GUI route (cage) | cage registered in a temp ledger: the same query reports `source == "cage"` | `test_api_curvature_comb_reads_the_registered_cage` |
+| GUI wiring | index carries the 曲率梳 toggle; `app.js` calls the curvature route and draws `combGroup` | `test_curvature_comb_is_wired_in_the_workbench_assets` |
+
+The workbench view layer still computes nothing: every comb point and
+κ comes from `hull_curvature.section_curvature` over HTTP (AGENTS §7).
+
+### Review fix: CLI JSON under a non-UTF-8 Windows console (2026-12-08)
+
+The third-party review (P0-1) measured the process-boundary JSON
+contract failing on Chinese Windows: the child wrote cp936 while the
+UTF-8 caller decoded the pipe, so `run --json` was invalid JSON at
+byte 153.  `cli.main` now reconfigures both streams to UTF-8 at entry;
+`run_captured` already used UTF-8 wrappers.
+
+| Check | Measured | Anchor |
+|---|---|---|
+| forced cp936 pipe | `PYTHONIOENCODING=cp936` on the child still yields UTF-8 on the pipe; `json.loads` succeeds and the taskbook id survives | `test_json_stdout_stays_utf8_even_under_a_cp936_pipe` |
+| original anchors | both process-boundary purity tests pass on the Chinese Windows host | `test_json_output_is_pure_at_the_process_boundary`, `test_json_purity_at_process_boundary` |
+
 ## Reproducing
 
 ```bash
-uv run pytest                        # 891 tests (the JBC archive tests run when OPENHULL_JBC_IGES_ARCHIVE is set; optional-extra tests skip when the extra is absent)
+uv run pytest                        # 898 tests (the JBC archive tests run when OPENHULL_JBC_IGES_ARCHIVE is set; optional-extra tests skip when the extra is absent)
 uv run openhull run examples/taskbook_bulk_carrier.yaml --csv > table.csv
 ```
 

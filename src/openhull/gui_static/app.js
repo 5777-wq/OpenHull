@@ -40,6 +40,11 @@ const state = {
   showSurfaceLines: false,   // clean painted hull first; 型线 toggle on demand
   xrayHull: false,
   showFairness: false,
+  showCurvatureComb: false,
+  combDoc: null,
+  combGroup: null,
+  combKey: "",
+  combCtrl: null,
   showSubdivCage: true,
   subdivNet: null,
   fairnessMeshes: [],
@@ -1031,6 +1036,95 @@ function showLines3d(groups) {
   scene3d.add(group);
 }
 
+/* Design loop: curvature comb of one station.  The server cuts the
+ * section from the editable cage when the hull has one, otherwise from
+ * the validated offsets table, and returns points (y, z) plus the comb
+ * segments.  Drawn in the body plan and on the station plane in 3D. */
+function currentCombStation() {
+  const sel = state.selectedCurve;
+  if (sel && sel.kind === "stations") return Number(sel.value);
+  return state.snapshot ? state.snapshot.lpp_m / 2 : null;
+}
+
+function disposeCurvatureComb() {
+  if (state.combCtrl) {
+    state.combCtrl.abort();
+    state.combCtrl = null;
+  }
+  disposeObject(state.combGroup);
+  state.combGroup = null;
+  state.combDoc = null;
+  state.combKey = "";
+}
+
+function showCurvatureComb3d(doc) {
+  disposeObject(state.combGroup);
+  state.combGroup = null;
+  if (!doc || !Array.isArray(doc.points) || doc.points.length < 2) return;
+  const x = Number(doc.station_m);
+  const group = new THREE.Group();
+  const pts = doc.points.map((p) => new THREE.Vector3(x, p[0], p[1]));
+  const sectionLine = new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints(pts),
+    new THREE.LineBasicMaterial({
+      color: 0xf1f5f9, transparent: true, opacity: 0.95, depthTest: false,
+    })
+  );
+  sectionLine.renderOrder = 12;
+  group.add(sectionLine);
+  const segPos = [];
+  for (const seg of doc.comb || []) {
+    segPos.push(x, seg[0][0], seg[0][1], x, seg[1][0], seg[1][1]);
+  }
+  if (segPos.length) {
+    const combGeom = new THREE.BufferGeometry();
+    combGeom.setAttribute("position", new THREE.Float32BufferAttribute(segPos, 3));
+    const combLines = new THREE.LineSegments(
+      combGeom,
+      new THREE.LineBasicMaterial({
+        color: 0x94a3b8, transparent: true, opacity: 0.72, depthTest: false,
+      })
+    );
+    combLines.renderOrder = 13;
+    group.add(combLines);
+  }
+  state.combGroup = group;
+  scene3d.add(group);
+  applyHeel(state.heel);
+}
+
+async function refreshCurvatureComb() {
+  if (!state.showCurvatureComb) {
+    disposeCurvatureComb();
+    return;
+  }
+  if (!state.hullId || !state.snapshot) {
+    disposeCurvatureComb();
+    return;
+  }
+  const station = currentCombStation();
+  if (station === null) return;
+  const levels = state.subdivNet?.levels ?? 3;
+  const key = `${state.hullId}|${Number(station).toFixed(3)}|${levels}`;
+  if (key === state.combKey) return;
+  if (state.combCtrl) state.combCtrl.abort();
+  const ctrl = new AbortController();
+  state.combCtrl = ctrl;
+  try {
+    const doc = await api(
+      `/api/hull/${encodeURIComponent(state.hullId)}/curvature?station=${Number(station).toFixed(3)}&levels=${levels}`,
+      ctrl.signal
+    );
+    if (!state.showCurvatureComb) return;
+    state.combDoc = doc;
+    state.combKey = key;
+    showCurvatureComb3d(doc);
+    if (state.linesGroups && state.snapshot) drawLines(state.linesGroups, state.snapshot);
+  } catch (err) {
+    if (err.name !== "AbortError" && !err.isRefusal) throw err;
+  }
+}
+
 function getWaterTexture() {
   if (state.waterTexture) return state.waterTexture;
   // Radial falloff water: brighter near the hull, fading out to the dark
@@ -1165,7 +1259,8 @@ function applyHeel(heelDeg) {
   // upright position (found in the review).
   const aThree = -a;
   for (const obj of [state.hullGroup, state.hullWire, state.compGroup,
-                     state.lines3dGroup, state.highlight3dGroup]) {
+                     state.lines3dGroup, state.highlight3dGroup,
+                     state.combGroup]) {
     if (!obj) continue;
     obj.rotation.x = aThree;
   }
@@ -1182,6 +1277,7 @@ function disposeHullStage() {
   disposeObject(state.highlight3dGroup);
   disposeObject(state.waterMesh);
   disposeObject(state.waterFrame);
+  disposeCurvatureComb();
   state.hullGroup = null;
   state.outerMeshes = [];
   state.innerMeshes = [];
@@ -1645,6 +1741,29 @@ function drawLines(groups, snapshot) {
             : (p) => p[1];
         strokePolyline(ctx, curve.points, sx, sy, clampY, (p) => p[2]);
       });
+
+      // Curvature comb of the focused station (design loop): comb teeth
+      // are the curve normals scaled by |kappa|; the section itself is
+      // re-drawn white so the fair line reads over the station grid.
+      const comb = state.showCurvatureComb ? state.combDoc : null;
+      if (comb && Array.isArray(comb.points) && comb.points.length >= 2) {
+        // body-plan convention: aft stations sit on the LEFT (-y)
+        const aft = Number(comb.station_m) < L / 2;
+        const combFx = aft ? (p) => -p[0] : (p) => p[0];
+        ctx.save();
+        ctx.strokeStyle = "rgba(148, 163, 184, 0.62)";
+        ctx.lineWidth = 0.55;
+        (comb.comb || []).forEach((seg) => {
+          ctx.beginPath();
+          ctx.moveTo(sx(combFx(seg[0])), sy(seg[0][1]));
+          ctx.lineTo(sx(combFx(seg[1])), sy(seg[1][1]));
+          ctx.stroke();
+        });
+        ctx.strokeStyle = "#f1f5f9";
+        ctx.lineWidth = 1.35;
+        strokePolyline(ctx, comb.points, sx, sy, combFx, (p) => p[1]);
+        ctx.restore();
+      }
     } else if (view.id === "sheer") {
       // Station grid verticals aligned to hull length
       ctx.strokeStyle = "rgba(96, 165, 250, 0.18)";
@@ -1854,6 +1973,7 @@ function selectLinkedCurve(kind, curve, forceSelect = false) {
     showSelectedCurve3d();
     updateLinkedCurveBar();
     drawLinesOverlay();
+    if (state.showCurvatureComb) refreshCurvatureComb();
     return;
   }
   const same =
@@ -1870,6 +1990,7 @@ function selectLinkedCurve(kind, curve, forceSelect = false) {
   showSelectedCurve3d();
   updateLinkedCurveBar();
   drawLinesOverlay();
+  if (state.showCurvatureComb) refreshCurvatureComb();
 }
 
 function pickHull3dCurve(e) {
@@ -2725,6 +2846,7 @@ async function refreshHull() {
   state.snapshot = doc.snapshot;
   state.mesh = doc.mesh;
   state.subdivNet = doc.subdiv || null;
+  state.combKey = "";   // a new hull/cage: refetch the comb on the next refresh
   const snap = doc.snapshot;
   renderVesselDims(snap);
   resetLinesView();
@@ -2867,6 +2989,7 @@ async function refreshLines() {
     state.linesGroups = doc.groups;
     drawLines(doc.groups, s);
     showLines3d(doc.groups);
+    refreshCurvatureComb();
     if (doc.teaching && $("teachingBox").hidden) renderTeaching(doc, "型线剖切");
   } catch (err) {
     if (err.name !== "AbortError" && !err.isRefusal) throw err;
@@ -2906,6 +3029,8 @@ async function refreshHullList(keep) {
     state.stabilityDoc = null;
     state.kgM = null;
     state.selectedCurve = null;
+    state.subdivNet = null;
+    disposeCurvatureComb();
     updateLinkedCurveBar();
     renderVesselDims(null);
     $("hydroTable").innerHTML = "";
@@ -3172,6 +3297,19 @@ async function init() {
     btn.setAttribute("aria-pressed", String(state.showFairness));
     btn.classList.toggle("is-active", state.showFairness);
     updateHullSurfaceStyle();
+  });
+
+  $("curvatureCombBtn")?.addEventListener("click", () => {
+    state.showCurvatureComb = !state.showCurvatureComb;
+    const btn = $("curvatureCombBtn");
+    btn.setAttribute("aria-pressed", String(state.showCurvatureComb));
+    btn.classList.toggle("is-active", state.showCurvatureComb);
+    if (state.showCurvatureComb) {
+      refreshCurvatureComb();
+    } else {
+      disposeCurvatureComb();
+      if (state.linesGroups && state.snapshot) drawLines(state.linesGroups, state.snapshot);
+    }
   });
 
   $("subdivCageBtn")?.addEventListener("click", () => {

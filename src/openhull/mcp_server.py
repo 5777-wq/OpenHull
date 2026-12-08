@@ -56,7 +56,10 @@ __all__ = [
     "taskbook_template_text",
     "tool_calcbook",
     "tool_check",
+    "tool_fbm_probe",
     "tool_hull_attitude",
+    "tool_hull_cage",
+    "tool_hull_curvature",
     "tool_hull_damage",
     "tool_hull_ffd",
     "tool_hull_iges",
@@ -1276,6 +1279,141 @@ def tool_hull_subdiv(
     return _payload(run, artifacts=artifacts)
 
 
+def tool_hull_cage(
+    hull_id: str,
+    ctrl_u: int = 13,
+    ctrl_v: int = 9,
+    levels: int = 3,
+    name: str = "",
+    draft_m: float = 0.0,
+    report: bool = True,
+    register: bool = True,
+    workspace: str = "",
+    output_dir: str = "",
+    timeout_s: int = _DEFAULT_TIMEOUT_S["hull"],
+) -> str:
+    """Reconstruct an editable Catmull-Clark control cage from the hull's
+    offsets table (design loop, not a replacement for the validated table).
+
+    The station sections are sampled at cosine-clustered parameters, the
+    uniform cubic B-spline control points are recovered with the
+    ``(C[i-1] + 4 C[i] + C[i+1]) / 6 = P[i]`` system (end controls
+    pinned), two centreline rows and flat-bottom/lid creases are added,
+    and the result is registered in the workspace subdivision sidecar so
+    the local GUI can drag it.  ``report`` measures the cage-vs-offsets
+    deviation and indicative hydrostatics at the design draft.  Control
+    counts: 13 x 9 is the default design starting point; use 17 x 11
+    when the displacement/Cb/KM gates of AGENTS.md section 4 must hold.
+    """
+    out_dir = _default_out(output_dir, "hull_cage")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="openhull_mcp_cage_") as tmp:
+        ws_path = _workspace_arg(workspace, tmp)
+        argv = ["hull-cage", hull_id,
+                "--ctrl-u", str(int(ctrl_u)), "--ctrl-v", str(int(ctrl_v)),
+                "--levels", str(int(levels)), "--workspace", ws_path]
+        if name:
+            argv += ["--name", name]
+        if draft_m > 0.0:
+            argv += ["--draft", str(float(draft_m))]
+        if report:
+            argv.append("--report")
+        if not register:
+            argv.append("--no-register")
+        net_out = out_dir / f"{hull_id}_cage.json"
+        argv += ["--net-out", str(net_out)]
+        run = _run_cli(argv, cwd=Path(tmp), timeout_s=timeout_s)
+    payload = _payload(run, artifacts={net_out.name: net_out})
+    if not workspace:
+        payload = _with_ephemeral_note(payload)
+    return payload
+
+
+def tool_hull_curvature(
+    hull_id: str,
+    station_m: float,
+    workspace: str = "",
+    levels: int = 3,
+    scale_m2: float = 0.0,
+    max_comb_m: float = 0.0,
+    smooth: bool = True,
+    comb_json: bool = True,
+    svg: bool = True,
+    output_dir: str = "",
+    timeout_s: int = _DEFAULT_TIMEOUT_S["hull"],
+) -> str:
+    """Curvature comb of one hull section, table or editable cage.
+
+    The section is cut at ``station_m`` (m from AP) from the registered
+    cage when one exists, else from the offsets table, faired with the
+    shape-preserving parametric PCHIP and combed with the classical plane
+    curvature.  ``scale_m2`` is comb length per unit curvature (auto
+    when 0); ``max_comb_m`` caps a single segment.  This is a diagnostic
+    — ``fairness``/the deviation report stay the acceptance gates.  The
+    JSON carries the section points, normals, curvature and comb
+    segments; the SVG is a ready review sheet.
+    """
+    out_dir = _default_out(output_dir, "hull_curvature")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="openhull_mcp_curv_") as tmp:
+        ws_path = _workspace_arg(workspace, tmp)
+        argv = ["hull-curvature", hull_id,
+                "--station", str(float(station_m)),
+                "--levels", str(int(levels)), "--workspace", ws_path]
+        if scale_m2 > 0.0:
+            argv += ["--scale-m", str(float(scale_m2))]
+        if max_comb_m > 0.0:
+            argv += ["--max-comb", str(float(max_comb_m))]
+        if not smooth:
+            argv.append("--no-smooth")
+        artifacts: dict[str, Path] = {}
+        if comb_json:
+            p_json = out_dir / f"{hull_id}_curvature.json"
+            argv += ["--out", str(p_json)]
+            artifacts[p_json.name] = p_json
+        if svg:
+            p_svg = out_dir / f"{hull_id}_curvature.svg"
+            argv += ["--svg", str(p_svg)]
+            artifacts[p_svg.name] = p_svg
+        run = _run_cli(argv, cwd=Path(tmp), timeout_s=timeout_s)
+    payload = _payload(run, artifacts=artifacts)
+    if not workspace:
+        payload = _with_ephemeral_note(payload)
+    return payload
+
+
+def tool_fbm_probe(
+    path: str,
+    preview: bool = True,
+    stream: bool = False,
+    output_dir: str = "",
+) -> str:
+    """Read a DELFTship ``.fbm`` project envelope (inspection only).
+
+    Returns the container metadata (header, version, identifier, type
+    marker, source path, printable project strings) and can write the
+    embedded JPEG preview and/or the decompressed TFreeFileBuffer stream.
+    The geometry/entity block after the metadata is NOT decoded (the
+    dossier's D.5 open item), so this is not a hull importer: the project
+    refuses to guess geometry it has not verified.
+    """
+    out_dir = _default_out(output_dir, "fbm_probe")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stem = Path(path).stem or "project"
+    argv = ["fbm-probe", path]
+    artifacts: dict[str, Path] = {}
+    if preview:
+        p_jpg = out_dir / f"{stem}_preview.jpg"
+        argv += ["--preview", str(p_jpg)]
+        artifacts[p_jpg.name] = p_jpg
+    if stream:
+        p_bin = out_dir / f"{stem}_stream.bin"
+        argv += ["--stream", str(p_bin)]
+        artifacts[p_bin.name] = p_bin
+    run = _run_cli(argv, cwd=Path.cwd(), timeout_s=_DEFAULT_TIMEOUT_S["hull"])
+    return _payload(run, artifacts=artifacts)
+
+
 def taskbook_template_text() -> str:
     """Return the packaged task book template (JBC-anchored example).
 
@@ -1353,7 +1491,16 @@ def build_server():
             "openhull_hull_subdiv builds DELFTship-style crease-weighted "
             "Catmull-Clark subdivision hulls (subdiv_chine, subdiv_bulbous, "
             "subdiv_barge, or custom control nets) and delivers vector "
-            "PDF/DXF lines plans and watertight CFD STL directly. " +
+            "PDF/DXF lines plans and watertight CFD STL directly. "
+            "The design loop (2026-12-08): openhull_hull_cage turns a "
+            "registered offsets table into an editable Catmull-Clark "
+            "control cage (13x9 default; 17x11 to hold the section-4 "
+            "hydrostatic gates) registered for GUI dragging; "
+            "openhull_hull_curvature cuts one section from the table or "
+            "the cage and returns its curvature comb (JSON + SVG review "
+            "sheet, diagnostic only); openhull_fbm_probe reads a DELFTship "
+            ".fbm project envelope (preview/metadata/stream; the geometry "
+            "block is not decoded, so it is inspection, not an importer). " +
             "The toolchain "
             "refuses out-of-applicability inputs with a stated reason — "
             "never bypass a refusal by editing the guard; fix the task "
@@ -1377,6 +1524,9 @@ def build_server():
         (tool_hull_iges, "openhull_hull_iges"),
         (tool_hull_template, "openhull_hull_template"),
         (tool_hull_subdiv, "openhull_hull_subdiv"),
+        (tool_hull_cage, "openhull_hull_cage"),
+        (tool_hull_curvature, "openhull_hull_curvature"),
+        (tool_fbm_probe, "openhull_fbm_probe"),
         (tool_hull_model, "openhull_hull_model"),
         (tool_hull_ffd, "openhull_hull_ffd"),
         (tool_hull_stl, "openhull_hull_stl"),

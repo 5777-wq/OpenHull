@@ -158,6 +158,54 @@ def test_api_lines_true_curves_and_teaching(rig):
     assert doc["teaching"]["sources"]
 
 
+def test_api_curvature_comb_table_source_and_refusal(rig):
+    doc = json.loads(_get(rig.url + "api/hull/s60/curvature?station=45"))
+    assert doc["ok"] is True
+    assert doc["source"] == "table"
+    assert doc["station_m"] == pytest.approx(45.0)
+    points = doc["points"]
+    assert len(points) >= 5
+    assert len(doc["comb"]) == len(points)
+    assert doc["max_abs_kappa_per_m"] > 0.0
+    # every tooth starts exactly on its section point and has a length
+    for p, seg in list(zip(points, doc["comb"]))[:5]:
+        assert seg[0] == p
+        assert seg[1] != seg[0]
+    err = json.loads(_get(rig.url + "api/hull/s60/curvature",
+                          expect_error=True))
+    assert err["ok"] is False
+    assert err["error"]["field"] == "station"
+
+
+def test_api_curvature_comb_reads_the_registered_cage(tmp_path):
+    from openhull.cli import main as cli_main
+
+    ws_path = tmp_path / "ws.json"
+    ws = Workspace()
+    ws.register_hull(load_parent_offsets(), "s60")
+    ws.save(ws_path)
+    assert cli_main(["hull-cage", "s60", "--workspace", str(ws_path),
+                     "--ctrl-u", "13", "--ctrl-v", "9"]) == 0
+    server = GuiServer(workspace=str(ws_path))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        doc = json.loads(
+            _get(server.url() + "api/hull/s60/curvature?station=45"))
+    finally:
+        server.shutdown()
+    assert doc["source"] == "cage"
+    assert len(doc["points"]) >= 5
+
+
+def test_curvature_comb_is_wired_in_the_workbench_assets(rig):
+    body = _get(rig.url).decode("utf-8")
+    assert 'id="curvatureCombBtn"' in body
+    app = _get(rig.url + "static/app.js").decode("utf-8")
+    assert "/curvature?station=" in app
+    assert "combGroup" in app
+
+
 def test_api_hydrostatics_whitelisted_numbers_and_teaching(rig):
     """The panel's numbers are the whitelisted chain's own (identity,
     never a GUI recompute)."""
