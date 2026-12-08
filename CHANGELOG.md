@@ -8,6 +8,39 @@ is semantic (MAJOR.MINOR.PATCH).
 
 ### Added
 
+- **ITC 1969 tonnage (`tonnage`)** — the gross/net tonnage calculator
+  from declared volumes: GT = K1·V with K1 = 0.2 + 0.02 lg V and
+  NT = K2·Vc·(4T/3D)² + K3·(N1 + N2/10), with the convention's three
+  limits (ratio ≤1, cargo floor 0.25 GT, net floor 0.30 GT) reported
+  as applied.  A hull helper closes the body above the tabulated top
+  waterline WALL-SIDED to the declared tonnage deck and flags how much
+  of V is approximated.  This is a calculator fed by measured volumes,
+  not a surveyor's tonnage measurement; the domestic-rule variant is
+  refused.
+- **Inclining experiment (`inclining`)** — least-squares reduction of
+  a trial to GM and zG (and xG when the trim, xB and zB are supplied):
+  GM = Σ(M_i·tanφ_i)/(Δ·Σtan²φ_i), zG = KM − GM, with the per-shift
+  table and its scatter.  The book's Eq.(4-49)/(4-50)/(4-51) chain;
+  degenerate or unphysical trial data refuse.
+- **Floodable length (`floodable-length`)** — the Ship Theory 6-4
+  tangent limit-damage-waterline method: the margin line is 76 mm
+  below the deck at side, each tangent line gives the lost-buoyancy
+  volume and centroid (Eq.6-2), and the compartment holding that
+  volume under the margin-line section-area curve is solved (with
+  permeability μ and an optional statutory subdivision factor F).
+  Flat decks yield one horizontal tangent line; a deck sheer profile
+  (Python API) yields the fan.  The upper hull is closed wall-sided to
+  the declared deck, and that approximation is reported.
+- **Design-loop tool surface and workbench comb** — the three new
+  commands are exposed over MCP (`openhull_hull_cage`,
+  `openhull_hull_curvature`, `openhull_fbm_probe`; 29 tools on main),
+  and the local workbench gained a 曲率梳 toggle backed by
+  `/api/hull/<id>/curvature`.  The endpoint cuts the section from the
+  registered cage when one exists, otherwise from the offsets table;
+  the comb is drawn in the body plan and on the station plane in 3D.
+  Picking a station line (2D or 3D) refocuses the comb, and a hull or
+  cage refresh invalidates it.  The page still computes nothing — every
+  point comes from the Python side.
 - **Offsets table → editable subdivision cage (`hull-cage`)** — a
   registered hull can now be reconstructed as a sparse, symmetric
   Catmull-Clark control cage instead of only being re-drawn.  The
@@ -36,16 +69,6 @@ is semantic (MAJOR.MINOR.PATCH).
   decompressed stream.  The geometry/entity block is explicitly not
   decoded yet (dossier D.5), so this is a read-only inspection step,
   not a hull importer.
-- **Design-loop tool surface and workbench comb** — the three new
-  commands are exposed over MCP (`openhull_hull_cage`,
-  `openhull_hull_curvature`, `openhull_fbm_probe`; 26 tools on main),
-  and the local workbench gained a 曲率梳 toggle backed by
-  `/api/hull/<id>/curvature`.  The endpoint cuts the section from the
-  registered cage when one exists, otherwise from the offsets table;
-  the comb is drawn in the body plan and on the station plane in 3D.
-  Picking a station line (2D or 3D) refocuses the comb, and a hull or
-  cage refresh invalidates it.  The page still computes nothing — every
-  point comes from the Python side.
 
 ### Fixed
 
@@ -58,6 +81,13 @@ is semantic (MAJOR.MINOR.PATCH).
   UTF-8), and a new test forces `PYTHONIOENCODING=cp936` so the
   guarantee is pinned on every platform.  Found by the 2026-12-08
   third-party review (P0-1).
+- **Atomic workspace save** — `Workspace.save` writes a sibling
+  temporary file and `os.replace`s it, so a crash or a concurrent GUI
+  save cannot leave a truncated ledger that refuses to load (review
+  P1-3).  A simulated replace failure leaves the old bytes intact and
+  no `.tmp` sibling behind.  The CI workflows also gain a pinned ruff
+  job and a 45-minute pytest timeout (review P1-2/P0-2 first step; the
+  duplicate workflows and finer timeout layering remain open).
 - **Lines-plan fairing (table-only drawing path)** — station sections
   are now chord-length-parameterised curves instead of
   height-over-half-breadth single-valued curves.  A parallel midbody

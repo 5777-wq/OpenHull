@@ -27,6 +27,8 @@ physical-or-structural reason) per section 6 discipline.
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -286,6 +288,12 @@ class Workspace:
 
         The file layout is deterministic (schema tag first, hulls then
         events); saving twice without mutations writes identical bytes.
+
+        The write is ATOMIC: the payload lands in a sibling temporary
+        file and ``os.replace`` swaps it in.  The GUI server saves from
+        several daemon threads, so a crash mid-write must leave the old
+        ledger intact rather than a truncated JSON that refuses to load
+        (third-party review 2026-12-08, P1-3).
         """
         target = Path(path)
         if target.parent and not target.parent.exists():
@@ -293,7 +301,19 @@ class Workspace:
         doc = {"schema": WORKSPACE_SCHEMA, **self.to_dict(),
                "tables": {hull_id: self._table_to_dict(table)
                           for hull_id, table in self._tables.items()}}
-        target.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+        payload = json.dumps(doc, indent=2)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(payload)
+            os.replace(tmp_name, target)
+        except BaseException:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
         return target
 
     @classmethod

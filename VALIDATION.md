@@ -1332,10 +1332,29 @@ byte 153.  `cli.main` now reconfigures both streams to UTF-8 at entry;
 | forced cp936 pipe | `PYTHONIOENCODING=cp936` on the child still yields UTF-8 on the pipe; `json.loads` succeeds and the taskbook id survives | `test_json_stdout_stays_utf8_even_under_a_cp936_pipe` |
 | original anchors | both process-boundary purity tests pass on the Chinese Windows host | `test_json_output_is_pure_at_the_process_boundary`, `test_json_purity_at_process_boundary` |
 
+## Statutory inputs: tonnage, inclining, floodable length (2026-12-09)
+
+| Check | Measured | Anchor |
+|---|---|---|
+| GT anchors | V = 10 000 m³ → K1 = 0.28, GT = 2 800.0 exactly; V = 10⁶ → K1 = 0.32, GT = 320 000 | `test_gt_anchor_at_v_10000`, `test_gt_anchor_at_v_one_million` |
+| NT floors | GT 10 000, Vc 5 000, T 10, D 15: the cargo term is floored to 0.25 GT = 2 500, then NT to 0.30 GT = 3 000; both caps reported | `test_nt_applies_the_0_25_gt_cargo_floor_then_the_0_30_gt_floor` |
+| NT formula band | GT 10 000, Vc 20 000: cargo term 4 587.80 > both floors; K2 = 0.290 32, ratio² = 0.790 12 | `test_nt_is_the_formula_above_all_floors` |
+| NT caps and passengers | (4T/3D)² capped at 1; N1+N2 < 13 zeroes both counts; ≥13 adds K3(N1+N2/10) | `test_nt_caps_the_4t_3d_ratio_at_one`, `test_nt_zeroes_fewer_than_13_passengers`, `test_nt_counts_13_or_more_passengers` |
+| Hull helper | Series 60 to D = 24.75 m: V = 256 847.4 m³ (body 166 002.0 + wall-sided 90 845.4), GT 79 158.7, NT 24 098.8 at Vc = 100 000 m³, T = 16.5; the extension is declared | `test_hull_helper_extends_the_top_ring_wall_sided`, `test_tonnage_from_hull_series60_is_positive_and_declared` |
+| Inclining exact | Δ = 10 000 t, KM = 8 m, three shifts with tanφ = 0.1: GM = 1.0 m, zG = 7.0 m, zero residual | `test_least_squares_recovers_the_exact_gm` |
+| Inclining noise | four readings with ±0.10–0.15° noise: GM within 1 %, residual < 0.05 m | `test_least_squares_absorbs_reading_noise` |
+| Inclining xG | zB = 4, BM = 4, trim 2°, xB = 1: xG = 1.1047 m | `test_zg_uses_km_and_xg_uses_trim` |
+| Floodable barge (analytic) | 100 × 20 m barge, D = 12, d = 6, μ = 1: l = **49.678 m**, centroid 50 m; μ = 0.5 doubles target volume and l; μ = 0.4 cannot reach the limit even with the whole ship | `test_flat_deck_barge_matches_the_hand_calculation`, `test_permeability_scales_the_compartment_volume`, `test_permeability_so_low_the_whole_ship_cannot_reach_the_limit` |
+| Floodable Series 60 | D = 24.75, d = 16.5: l = **81.59 m** (lost 90 000 m³, centroid 141.35 m, compartment 100.5–182.1 m); μ = 0.85 → 96.02 m | `test_series60_flat_deck_gives_a_finite_length` |
+| Floodable sheer fan | a 1.5 m sine sheer produces ≥3 tangent records, every line at/below the margin line | `test_a_deck_sheer_profile_produces_the_tangent_fan` |
+| Refusals | margin below the tabulated top, draft above the top, missing deck, μ/F outside (0,1] each refuse with four elements | `test_refuses_*` in `test_floodable_length.py`, `test_tonnage.py`, `test_inclining.py` |
+| Atomic save | a simulated `os.replace` failure leaves the ledger byte-identical and no `.tmp` sibling | `test_save_is_atomic_and_leaves_no_temporary_file` |
+| CI | `.github/workflows/tests.yml` gains a ruff job (pinned 0.17.6) and a 45-minute pytest timeout | workflow review |
+
 ## Reproducing
 
 ```bash
-uv run pytest                        # 898 tests (the JBC archive tests run when OPENHULL_JBC_IGES_ARCHIVE is set; optional-extra tests skip when the extra is absent)
+uv run pytest                        # 940 tests (the JBC archive tests run when OPENHULL_JBC_IGES_ARCHIVE is set; optional-extra tests skip when the extra is absent)
 uv run openhull run examples/taskbook_bulk_carrier.yaml --csv > table.csv
 ```
 

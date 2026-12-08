@@ -122,6 +122,9 @@ Claude Desktop 相同的 JSON（字段名以该 harness 文档为准；stdio +
 | `openhull_hull_cage` | 型值表 → 可拖的稀疏对称 Catmull-Clark 控制网（余弦采样 + 均匀三次 B 样条反解；13×9 设计起点，17×11 过 AGENTS §4 静水力门限），登记进工作台侧车供 GUI 拖点重光顺；`report` 给笼面偏差与指示性静水力 | 秒~十秒级 |
 | `openhull_hull_curvature` | 单站线曲率梳：船体有控制网时切笼面、否则切型值表；输出截面点/法向/曲率/梳齿 JSON 与 SVG 审图页（诊断用，公平性门仍归 `fairness`） | 秒 |
 | `openhull_fbm_probe` | DELFTship `.fbm` 工程包只读检查：解开 magic / JPEG 预览 / zlib TFreeFileBuffer 流与 v9 元数据（类型标记 311/216、源路径、工程字符串）；几何/实体块未解码，**不是船型导入器** | 秒 |
+| `openhull_tonnage` | ITC 1969 总吨/净吨计算器：GT=K1·V、NT=K2·Vc·(4T/3D)²+K3(N1+N2/10)，三条法定上下限（比值≤1、0.25GT 货舱地板、0.30GT 净吨地板）逐条报告；体积是申报值，不是丈量值 | 秒 |
+| `openhull_inclining` | 倾斜试验约化：按 `P,L,HEEL` 移重表做最小二乘 GM=Σ(M·tanφ)/(Δ·Σtan²φ)、zG=KM−GM；给纵倾/xB 时出 xG；畸形/退化数据拒绝 | 秒 |
+| `openhull_floodable_length` | 可浸长度（《船舶原理》6-4 切线极限破舱水线法）：限界线=甲板边线下 76 mm，式(6-2) 求损失浮力与形心，再解该体积的舱段；吃水线上部按申报甲板做直壁封闭；平甲板只出一条水平切线，舷弧剖面才出切线扇；μ 与法定分舱因数 F 可给 | 秒~十秒级 |
 | `openhull_energy_efficiency` | IMO 能效三件套：EEDI / EEXI attained vs required（MEPC.364(79) / 350(78) 公式 + MARPOL 附则六 Reg 24/25 削减率）与年度 CII 的 A–E 评级（Reg 28 + G1–G4）；燃料 C_F 与参考线/评级表全部来自规范原文转录；GT 口径船型、2027–2030 CII、未转录船型的削减率均 §6 拒算 | 秒 |
 
 > **版本提示**：`openhull_hull_*` 句柄工具（Stage 1 起）、
@@ -134,8 +137,10 @@ Claude Desktop 相同的 JSON（字段名以该 harness 文档为准；stdio +
 > `openhull_energy_efficiency`
 > （工具面 **23** 项）**自 v1.12.0 起随版发布**——照上面安装命令装
 > `@v1.12.0` 即全部可用。设计闭环三件（`openhull_hull_cage` /
-> `openhull_hull_curvature` / `openhull_fbm_probe`，main 合计 **26**
-> 项）已进 main，尚未打发布标签；从 `@main` 安装即可用。
+> `openhull_hull_curvature` / `openhull_fbm_probe`）与法定输入三件
+> （`openhull_tonnage` / `openhull_inclining` /
+> `openhull_floodable_length`，main 合计 **29** 项）已进 main，
+> 尚未打发布标签；从 `@main` 安装即可用。
 
 另有一个资源 `openhull://taskbook-template`：JBC 锚定的任务书模板，
 每个数量带溯源标签（[NMRI]/[DERIV]/[ASSUMED]）。

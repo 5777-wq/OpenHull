@@ -36,14 +36,15 @@ UV_DEFAULT_INDEX=https://pypi.org/simple   uv tool install "git+https://github.c
 pip install "git+https://github.com/5777-wq/OpenHull@v1.12.0"
 ```
 
-**MCP 形态**（v1.7.0 起；当前 main 26 项，v1.12.0 发布时 23 项）：若所在
+**MCP 形态**（v1.7.0 起；当前 main 29 项，v1.12.0 发布时 23 项）：若所在
 harness 支持 MCP（Codex、ZCode、Claude、DeepSeek 等），可加 `--extra mcp`
 安装，再把 `openhull-mcp` 注册为 stdio 服务器（配置片段见仓库
 `docs/mcp.md`）——工具名 `openhull_check / openhull_run / openhull_optimize /
 openhull_rao / openhull_version / openhull_calcbook /
 openhull_energy_efficiency` 与全部 `openhull_hull_*` 句柄工具
 （注册/型线/浮态/IGES/模板/模型/FFD/展开/KN/装载/破舱/强度/STL/细分/
-可拖网笼/曲率梳），另加 `openhull_fbm_probe`（.fbm 容器只读检查），
+可拖网笼/曲率梳/吨位/倾斜试验/可浸长度），另加 `openhull_fbm_probe`
+（.fbm 容器只读检查），
 资源 `openhull://taskbook-template`。注册后本章其余内容（任务书格式、
 纪律、解读规则）同样适用于 MCP 工具的返回值。
 
@@ -180,6 +181,11 @@ openhull hull-lines MYSHIP --cad-dxf lines.dxf --pdf lines.pdf
 openhull hull-stl MYSHIP --out hull.stl
 openhull hull-subdiv --preset subdiv_bulbous --pdf bulb.pdf --stl bulb.stl
 openhull fbm-probe project.fbm --preview preview.jpg --stream stream.bin
+
+# 法定输入三件（体积是申报值，不是丈量值；可浸长度按限界线法）
+openhull tonnage --volume 256847 --cargo-volume 100000 --draft 16.5 --depth 24.75
+openhull inclining --displacement 10000 --km 8 --shift 100,10,5.71 --shift 100,-10,-5.71
+openhull floodable-length MYSHIP --draft 16.5 --depth 24.75 --permeability 0.85
 ```
 
 **机器可读字段的嵌套路径速查**（--json 时别按顶层找）：
@@ -289,6 +295,18 @@ feasibility_hint`（可行域提示）；`seakeeping.speed_loss`（Kwon，域外
   stdout/stderr 钉成 UTF-8，中文 Windows 的 cp936 管道也不会再
   破坏 JSON 契约（第三方审核 P0-1，2026-12-08）；调用方仍应按
   UTF-8 解码管道；
+- "总吨 / 净吨怎么算？" → `tonnage --volume V --cargo-volume Vc
+  --draft T --depth D`：ITC 1969 公式，三条法定上下限逐条报告。
+  **V/Vc 是申报的围蔽/货舱容积，不是丈量值**；国内航行吨位规则
+  是另一套，声明式拒绝；给 `--hull-id` 时水线以上按申报甲板做
+  直壁封闭，结果里会标明近似体积；
+- "倾斜试验数据怎么出 GM / 重心？" → `inclining --displacement Δ
+  --km KM --shift P,L,HEEL ...`：最小二乘 GM，zG=KM−GM；再给
+  `--trim`/`--xb` 出 xG。KM 或 zB+BM 必须给，畸形/零横倾数据拒绝；
+- "可浸长度 / 分舱够不够？" → `floodable-length <handle> --draft T
+  --depth D [--permeability μ] [--subdivision-factor F]`：按限界线
+  （甲板边线下 76 mm）切线法求可浸长度；**平甲板只有一条水平切线**，
+  舷弧剖面才出曲线；许用舱长 = l·F，F 是法定输入，模块不推导；
 - "能交叉验证阻力吗？" → v1.9.0 起**双阻力法可选**：任务书键
   `performance.resistance_method` 选 `ayre`（默认，链条与 v1.8 逐字节
   一致）或 `holtrop_mennen`（`openhull.holtrop.holtrop_mennen_power`，

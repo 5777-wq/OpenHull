@@ -2821,6 +2821,102 @@ def main(argv: list[str] | None = None) -> int:
         "--svg", default=None, metavar="SVG_PATH",
         help="write an SVG section + comb review sheet")
 
+    tonnage_parser = sub.add_parser(
+        "tonnage",
+        help="ITC 1969 gross/net tonnage from declared volumes, or from a "
+             "registered hull plus its tonnage deck",
+    )
+    tonnage_parser.add_argument(
+        "--hull-id", default=None,
+        help="registered hull whose body volume below the tonnage deck is "
+             "used for V (otherwise pass --volume)")
+    tonnage_parser.add_argument(
+        "--workspace", default=".openhull_workspace.json")
+    tonnage_parser.add_argument(
+        "--volume", type=float, default=None, metavar="M3",
+        help="total enclosed moulded volume V after the convention's "
+             "exemptions, m3")
+    tonnage_parser.add_argument(
+        "--cargo-volume", type=float, default=None, metavar="M3",
+        help="total cargo-space volume Vc, m3 (required for NT)")
+    tonnage_parser.add_argument(
+        "--draft", type=float, default=None, metavar="M",
+        help="moulded draft T at the assigned load line, m "
+             "(default: the registered hull's design draft)")
+    tonnage_parser.add_argument(
+        "--depth", type=float, default=None, metavar="M",
+        help="moulded depth D to the tonnage deck, m")
+    tonnage_parser.add_argument(
+        "--above-deck", type=float, default=0.0, metavar="M3",
+        help="declared enclosed volume above the tonnage deck, m3 "
+             "(hull path only)")
+    tonnage_parser.add_argument(
+        "--n1", type=int, default=0,
+        help="passengers in cabins with at most 8 berths (N1)")
+    tonnage_parser.add_argument(
+        "--n2", type=int, default=0, help="other passengers (N2)")
+    tonnage_parser.add_argument(
+        "--mode", choices=("engineering", "teaching"),
+        default="engineering")
+
+    inclining_parser = sub.add_parser(
+        "inclining",
+        help="reduce an inclining experiment to GM and zG: least squares "
+             "on the weight-shift moments",
+    )
+    inclining_parser.add_argument(
+        "--displacement", type=float, required=True, metavar="T",
+        help="trial displacement at the observed waterline, t")
+    inclining_parser.add_argument(
+        "--km", type=float, default=None, metavar="M",
+        help="KM at the trial waterline (or pass --zb and --bm)")
+    inclining_parser.add_argument(
+        "--zb", type=float, default=None, metavar="M",
+        help="buoyancy-centre height zB at the trial waterline")
+    inclining_parser.add_argument(
+        "--bm", type=float, default=None, metavar="M",
+        help="metacentric radius BM at the trial waterline")
+    inclining_parser.add_argument(
+        "--shift", action="append", default=[], metavar="P,L,HEEL",
+        help="one shift: moved weight t, transverse distance m, observed "
+             "heel deg; repeat for every shift")
+    inclining_parser.add_argument(
+        "--trim", type=float, default=None, metavar="DEG",
+        help="observed trim angle, deg (for xG)")
+    inclining_parser.add_argument(
+        "--xb", type=float, default=None, metavar="M",
+        help="buoyancy-centre x at the trial waterline (for xG)")
+    inclining_parser.add_argument(
+        "--mode", choices=("engineering", "teaching"),
+        default="engineering")
+
+    floodable_parser = sub.add_parser(
+        "floodable-length",
+        help="floodable length on the margin line (Ship Theory 6-4): "
+             "tangent limit-damage waterlines, lost buoyancy, and the "
+             "compartment holding it",
+    )
+    floodable_parser.add_argument("hull_id", help="handle from hull-register")
+    floodable_parser.add_argument(
+        "--draft", type=float, required=True, metavar="M",
+        help="intact even-keel draft, m")
+    floodable_parser.add_argument(
+        "--depth", type=float, required=True, metavar="M",
+        help="moulded deck-at-side height (the margin line is 76 mm below)")
+    floodable_parser.add_argument(
+        "--permeability", type=float, default=1.0, metavar="MU",
+        help="volume permeability in (0, 1]; the gross compartment volume "
+             "is v_i/mu (default 1.0, the book's curve)")
+    floodable_parser.add_argument(
+        "--subdivision-factor", type=float, default=None, metavar="F",
+        help="statutory subdivision factor in (0, 1]; permissible length "
+             "= l*F")
+    floodable_parser.add_argument(
+        "--workspace", default=".openhull_workspace.json")
+    floodable_parser.add_argument(
+        "--mode", choices=("engineering", "teaching"),
+        default="engineering")
+
     hull_lines = sub.add_parser(
         "hull-lines",
         help="cut true plane-surface lines-plan curves for a registered "
@@ -4284,6 +4380,100 @@ def _run_fbm_probe(args) -> int:
     return 0
 
 
+def _run_tonnage(args) -> int:
+    """tonnage: ITC 1969 GT/NT from declared volumes or a registered hull."""
+    from .tonnage import tonnage, tonnage_from_hull
+
+    if args.hull_id:
+        if args.depth is None:
+            raise SpecValidationError(
+                "depth", None, "the tonnage-deck height in m",
+                "the hull path needs the tonnage deck to integrate V; "
+                "pass --depth (or --volume for a declared V).",
+            )
+        _ws, snap, table = _hull_ctx(args)
+        draft = (float(args.draft) if args.draft is not None
+                 else float(snap.draft_m))
+        doc = tonnage_from_hull(
+            table, depth_m=float(args.depth), draft_m=draft,
+            cargo_volume_m3=args.cargo_volume,
+            above_deck_volume_m3=float(args.above_deck),
+            passengers_small=int(args.n1),
+            passengers_other=int(args.n2),
+        )
+        doc["hull_id"] = args.hull_id
+        doc["source"] = "hull"
+    else:
+        if args.volume is None:
+            raise SpecValidationError(
+                "volume", None,
+                "the total enclosed moulded volume V in m3",
+                "without a hull handle the calculator needs the declared "
+                "enclosed volume; pass --volume or --hull-id.",
+            )
+        doc = tonnage(
+            enclosed_volume_m3=float(args.volume),
+            cargo_volume_m3=args.cargo_volume,
+            draft_m=args.draft,
+            depth_m=args.depth,
+            passengers_small=int(args.n1),
+            passengers_other=int(args.n2),
+        )
+        doc["source"] = "declared"
+    doc["mode"] = args.mode
+    _emit_json(doc)
+    return 0
+
+
+def _run_inclining(args) -> int:
+    """inclining: least-squares GM/zG from a trial's shift table."""
+    from .inclining import inclining_experiment
+
+    shifts = []
+    for raw in args.shift:
+        parts = [part.strip() for part in str(raw).split(",")]
+        if len(parts) != 3:
+            raise SpecValidationError(
+                "shift", raw, "P,L,HEEL (three comma-separated numbers)",
+                "each shift carries the moved weight, the transverse "
+                "distance and the observed heel.",
+            )
+        try:
+            shifts.append(tuple(float(part) for part in parts))
+        except ValueError:
+            raise SpecValidationError(
+                "shift", raw, "P,L,HEEL (three numbers)",
+                "a non-numeric shift field has no reading.",
+            ) from None
+    doc = inclining_experiment(
+        displacement_t=float(args.displacement),
+        shifts=shifts,
+        km_m=args.km, zb_m=args.zb, bm_m=args.bm,
+        trim_angle_deg=args.trim, xb_m=args.xb,
+    )
+    doc["mode"] = args.mode
+    _emit_json(doc)
+    return 0
+
+
+def _run_floodable_length(args) -> int:
+    """floodable-length: margin-line tangent fan + compartment solve."""
+    from .floodable_length import floodable_length
+
+    _ws, _snap, table = _hull_ctx(args)
+    doc = floodable_length(
+        table,
+        design_draft_m=float(args.draft),
+        depth_m=float(args.depth),
+        permeability=float(args.permeability),
+        subdivision_factor=args.subdivision_factor,
+    )
+    doc["hull_id"] = args.hull_id
+    doc["mode"] = args.mode
+    _emit_json(doc)
+    return 0
+
+
 def _run_hull_cage(args) -> int:
     """hull-cage: editable Catmull-Clark cage from a registered hull."""
     from .hull_cage import (
@@ -4530,6 +4720,9 @@ _COMMAND_HANDLERS = {
     "hull-cage": _run_hull_cage,
     "hull-curvature": _run_hull_curvature,
     "fbm-probe": _run_fbm_probe,
+    "tonnage": _run_tonnage,
+    "inclining": _run_inclining,
+    "floodable-length": _run_floodable_length,
     "hull-lines": _run_hull_lines,
     "hull-attitude": _run_hull_attitude,
     "hull-iges": _run_hull_iges,

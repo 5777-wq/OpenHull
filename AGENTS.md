@@ -157,6 +157,17 @@ no page numbers from memory).
   balance convergence criterion |W − B|/W ≤ (0.1–0.5) %, lower bound
   adopted.
 
+**Tonnage (ITC 1969)**
+- Lin Yan (ed.), *Ship Design Principles*, 4th ed., section 3.5.1
+  (book pp.67–69, formulas visually verified against the scan
+  2026-12-09): Eqs.(3-30)/(3-31) GT = K1·V with K1 = 0.2 + 0.02·lg V
+  (V = total moulded enclosed volume after the convention's
+  exemptions); NT = K2·Vc·(4T/3D)^2 + K3·(N1 + N2/10) with
+  K2 = 0.2 + 0.021·lg Vc and K3 = 1.25·(GT + 10000)/10000, subject to
+  (4T/3D)^2 ≤ 1, K2·Vc·(4T/3D)^2 ≥ 0.25·GT and NT ≥ 0.3·GT;
+  N1 + N2 < 13 zeroes both passenger counts.  The domestic-rule
+  variant §3.5.2 is NOT implemented (a different statutory regime).
+
 **Hydrostatics / stability geometry**
 - Sheng Zhenbang & Liu Yingzhong, *Ship Theory*, vol. 1, 2nd ed.
   (Shanghai Jiao Tong University Press) — ch. 2: numerical integration
@@ -183,6 +194,24 @@ no page numbers from memory).
   Eqs.(3-25)/(3-26) successive approximation of the fore/aft drafts,
   with the Eq.(3-27) balance criteria on both |W − B|/W and
   |xg − xb|/L.
+
+**Subdivision, floodable length and the inclining experiment**
+- Sheng Zhenbang & Liu Yingzhong, *Ship Theory*, vol. 1, 2nd ed. —
+  section 4-11 (book pp.80–82, formulas visually verified against the
+  scan, 2026-12-09): Eq.(4-49) GM = p·l/(Δ·tanφ); Eq.(4-50)
+  zG = (zB + BM) − GM; Eq.(4-51) xG = xB + (zG − zB)·tanθ; and the
+  least-squares GM = (1/Δ)·Σ M_i·tanφ_i / Σ tan²φ_i.
+- Sheng Zhenbang & Liu Yingzhong, *Ship Theory*, vol. 1, 2nd ed. —
+  sections 6-4/6-5 (book pp.133–137, margin line and Eq.(6-2) visually
+  verified against the scan, 2026-12-09): the margin line (bulkhead
+  deck edge minus 76 mm); Eq.(6-2) v_i = ∇1 − ∇, x_i = (M1 − M)/v_i;
+  the tangent limit-damage waterlines; permissible length = l·F.
+  F itself is a statutory input (the book only gives the
+  one/two/three-compartment ranges), so the module accepts it and
+  never derives it.
+- Owner approval: "还缺什么功能没做一起补齐" (2026-12-09) → this
+  statutory-breadth batch: ITC 1969 tonnage, floodable length, and the
+  inclining experiment.
 
 **Large-angle stability (static stability curve)**
 - Sheng Zhenbang & Liu Yingzhong, *Ship Theory*, vol. 1, 2nd ed. —

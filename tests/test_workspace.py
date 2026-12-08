@@ -186,3 +186,32 @@ def test_w4_non_callable_subscriber_refuses():
     with pytest.raises(SpecValidationError) as ei:
         ws.subscribe("not-a-callback")
     assert ei.value.field == "callback"
+
+
+def test_save_is_atomic_and_leaves_no_temporary_file(tmp_path):
+    """Third-party review P1-3: a failed replace must not truncate the
+    ledger, and a successful save must not leave a .tmp sibling."""
+    ws = Workspace()
+    ws.register_hull(_box_table(), "barge")
+    path = tmp_path / "ws.json"
+    ws.save(path)
+    assert json.loads(path.read_text(encoding="utf-8"))["schema"]
+    assert not list(tmp_path.glob(".ws.json.*.tmp"))
+
+    before = path.read_bytes()
+    ws.register_hull(_box_table(), "barge_2")
+    import openhull.workspace as workspace_mod
+
+    def _boom(_src, _dst):
+        raise OSError("simulated replace failure")
+
+    original = workspace_mod.os.replace
+    workspace_mod.os.replace = _boom
+    try:
+        with pytest.raises(OSError):
+            ws.save(path)
+    finally:
+        workspace_mod.os.replace = original
+    # the old ledger is byte-identical, and the temp file was cleaned
+    assert path.read_bytes() == before
+    assert not list(tmp_path.glob(".ws.json.*.tmp"))

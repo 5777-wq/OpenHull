@@ -201,6 +201,15 @@ _LAZY_GROUPS: dict[str, tuple[str, ...]] = {
         "curve_curvature",
         "section_curvature",
     ),
+    "tonnage": (
+        "enclosed_volume_below_deck",
+        "gross_tonnage",
+        "net_tonnage",
+        "tonnage",
+        "tonnage_from_hull",
+    ),
+    "inclining": ("inclining_experiment",),
+    "floodable_length": ("floodable_length",),
     "hull_templates": ("TEMPLATE_PARENTS", "TemplateBuild", "build_template"),
     "plate_unfold": ("UnfoldReport", "panel_curvature", "unfold_panel"),
     "ship_types": (

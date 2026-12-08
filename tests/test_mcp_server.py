@@ -9,6 +9,7 @@ at module level, mirroring the seakeeping marker discipline).
 """
 
 import json
+import math
 import os
 import subprocess
 import sys
@@ -18,16 +19,20 @@ from pathlib import Path
 import pytest
 
 import openhull.mcp_server as mcp_server
+from openhull.tonnage import gross_tonnage, net_tonnage
 from openhull.mcp_server import (
     build_server,
     taskbook_template_text,
     tool_check,
+    tool_floodable_length,
     tool_hull_cage,
     tool_hull_curvature,
     tool_hull_damage,
     tool_hull_kn,
     tool_hull_loading,
     tool_hull_strength,
+    tool_inclining,
+    tool_tonnage,
     tool_optimize,
     tool_rao,
     tool_run,
@@ -58,6 +63,8 @@ MCP_TOOLS = {
     "openhull_energy_efficiency",
     # design loop (2026-12-08): offsets -> editable cage, comb, .fbm probe
     "openhull_hull_cage", "openhull_hull_curvature", "openhull_fbm_probe",
+    # statutory inputs (2026-12-09)
+    "openhull_tonnage", "openhull_inclining", "openhull_floodable_length",
 }
 
 
@@ -360,6 +367,40 @@ def test_tool_hull_curvature_reads_the_table_then_the_cage(tmp_path):
     assert after["ok"] is True, after.get("stderr_tail")
     assert after["result"]["source"] == "cage"
     assert after["result"]["n_points"] >= 5
+
+
+def test_tool_tonnage_and_inclining_statutory_inputs(tmp_path):
+    doc = json.loads(tool_tonnage(10000.0))
+    assert doc["ok"] is True, doc.get("stderr_tail")
+    assert doc["result"]["gt"] == pytest.approx(2800.0, abs=1e-9)
+    assert doc["result"]["nt"] is None
+
+    doc = json.loads(tool_tonnage(
+        10000.0, cargo_volume_m3=5000.0, draft_m=10.0, depth_m=15.0))
+    assert doc["ok"] is True, doc.get("stderr_tail")
+    expect = net_tonnage(
+        gross_tonnage_value=gross_tonnage(10000.0)["gt"],
+        cargo_volume_m3=5000.0, draft_m=10.0, depth_m=15.0)
+    assert doc["result"]["nt"] == pytest.approx(expect["nt"], abs=1e-9)
+
+    heel = math.degrees(math.atan(0.1))
+    doc = json.loads(tool_inclining(
+        10000.0, f"100,10,{heel:.9f};100,-10,-{heel:.9f}", km_m=8.0))
+    assert doc["ok"] is True, doc.get("stderr_tail")
+    assert doc["result"]["gm_m"] == pytest.approx(1.0, abs=1e-6)
+    assert doc["result"]["zg_m"] == pytest.approx(7.0, abs=1e-6)
+
+
+def test_tool_floodable_length_on_the_barge(tmp_path):
+    ws, _w = _barge_ledger(tmp_path)
+    doc = json.loads(tool_floodable_length(
+        "barge", 6.0, 12.0, workspace=ws))
+    assert doc["ok"] is True, doc.get("stderr_tail")
+    res = doc["result"]
+    assert res["n_records"] == 1
+    margin = 12.0 - 0.076
+    expected = (100.0 * 8.0 * (margin - 6.0)) / (8.0 * margin)
+    assert res["floodable_length_m"] == pytest.approx(expected, rel=1e-9)
 
 
 def test_tool_hull_loading_streams_the_assembly_and_stability(tmp_path):

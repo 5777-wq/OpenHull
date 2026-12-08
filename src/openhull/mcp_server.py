@@ -57,9 +57,12 @@ __all__ = [
     "tool_calcbook",
     "tool_check",
     "tool_fbm_probe",
+    "tool_floodable_length",
     "tool_hull_attitude",
     "tool_hull_cage",
     "tool_hull_curvature",
+    "tool_inclining",
+    "tool_tonnage",
     "tool_hull_damage",
     "tool_hull_ffd",
     "tool_hull_iges",
@@ -1414,6 +1417,116 @@ def tool_fbm_probe(
     return _payload(run, artifacts=artifacts)
 
 
+def tool_tonnage(
+    enclosed_volume_m3: float,
+    cargo_volume_m3: float = 0.0,
+    draft_m: float = 0.0,
+    depth_m: float = 0.0,
+    passengers_small: int = 0,
+    passengers_other: int = 0,
+) -> str:
+    """ITC 1969 gross and net tonnage from declared volumes.
+
+    ``enclosed_volume_m3`` is V, the total moulded enclosed volume after
+    the convention's exemptions; ``cargo_volume_m3`` is Vc.  GT is
+    always returned; NT needs Vc, the assigned draft T and the moulded
+    depth D (the module refuses to invent either).  The three statutory
+    limits are reported as applied: (4T/3D)^2 <= 1, the 0.25*GT cargo
+    floor and the 0.3*GT net floor; fewer than 13 passengers earn no
+    passenger term.  This is a calculator, not a survey: the caller owns
+    the measured volumes.
+    """
+    argv = ["tonnage", "--volume", str(float(enclosed_volume_m3))]
+    if cargo_volume_m3 > 0.0:
+        argv += ["--cargo-volume", str(float(cargo_volume_m3))]
+    if draft_m > 0.0:
+        argv += ["--draft", str(float(draft_m))]
+    if depth_m > 0.0:
+        argv += ["--depth", str(float(depth_m))]
+    if passengers_small:
+        argv += ["--n1", str(int(passengers_small))]
+    if passengers_other:
+        argv += ["--n2", str(int(passengers_other))]
+    with tempfile.TemporaryDirectory(prefix="openhull_mcp_tonnage_") as tmp:
+        run = _run_cli(argv, cwd=Path(tmp), timeout_s=_DEFAULT_TIMEOUT_S["hull"])
+    return _payload(run)
+
+
+def tool_inclining(
+    displacement_t: float,
+    shifts: str,
+    km_m: float = 0.0,
+    zb_m: float = 0.0,
+    bm_m: float = 0.0,
+    trim_angle_deg: float | None = None,
+    xb_m: float | None = None,
+) -> str:
+    """Reduce an inclining experiment to GM and zG.
+
+    ``shifts`` is a semicolon-separated list of ``P,L,HEEL`` triples
+    (moved weight t, transverse distance m, observed heel deg), e.g.
+    ``"100,10,5.71;100,-10,-5.71"``.  Pass ``km_m`` or both
+    ``zb_m``/``bm_m``; the least-squares GM and zG are returned with the
+    per-shift table and its scatter.  ``trim_angle_deg`` and ``xb_m``
+    additionally yield xG.
+    """
+    argv = ["inclining", "--displacement", str(float(displacement_t))]
+    if km_m > 0.0:
+        argv += ["--km", str(float(km_m))]
+    if zb_m > 0.0:
+        argv += ["--zb", str(float(zb_m))]
+    if bm_m > 0.0:
+        argv += ["--bm", str(float(bm_m))]
+    if trim_angle_deg is not None:
+        argv += ["--trim", str(float(trim_angle_deg))]
+    if xb_m is not None:
+        argv += ["--xb", str(float(xb_m))]
+    for chunk in str(shifts).split(";"):
+        text = chunk.strip()
+        if text:
+            argv += ["--shift", text]
+    with tempfile.TemporaryDirectory(prefix="openhull_mcp_incl_") as tmp:
+        run = _run_cli(argv, cwd=Path(tmp), timeout_s=_DEFAULT_TIMEOUT_S["hull"])
+    return _payload(run)
+
+
+def tool_floodable_length(
+    hull_id: str,
+    draft_m: float,
+    depth_m: float,
+    workspace: str = "",
+    permeability: float = 1.0,
+    subdivision_factor: float = 0.0,
+) -> str:
+    """Floodable length on the margin line for a registered hull.
+
+    Implements the Ship Theory 6-4 tangent limit-damage-waterline
+    method: the margin line is 76 mm below the deck at side, each limit
+    waterline gives a lost-buoyancy volume and centroid (Eq.6-2), and
+    the compartment holding that volume under the margin-line
+    section-area curve is solved.  The upper hull above the tabulated
+    top waterline is closed WALL-SIDED to ``depth_m`` (declared).  A
+    flat deck yields one horizontal tangent line; a sheer profile (the
+    Python API takes ``deck_profile``) yields the fan.  ``permeability``
+    is mu in (0,1]; ``subdivision_factor`` is the statutory F (0 = not
+    declared), and the permissible length is l*F.
+    """
+    with tempfile.TemporaryDirectory(prefix="openhull_mcp_flood_") as tmp:
+        ws_path = _workspace_arg(workspace, tmp)
+        argv = ["floodable-length", hull_id,
+                "--draft", str(float(draft_m)),
+                "--depth", str(float(depth_m)),
+                "--permeability", str(float(permeability)),
+                "--workspace", ws_path]
+        if subdivision_factor > 0.0:
+            argv += ["--subdivision-factor", str(float(subdivision_factor))]
+        run = _run_cli(argv, cwd=Path(tmp), timeout_s=_DEFAULT_TIMEOUT_S["hull"])
+    payload = _payload(run)
+    if not workspace:
+        payload = _with_ephemeral_note(payload)
+    return payload
+
+
 def taskbook_template_text() -> str:
     """Return the packaged task book template (JBC-anchored example).
 
@@ -1500,7 +1613,15 @@ def build_server():
             "the cage and returns its curvature comb (JSON + SVG review "
             "sheet, diagnostic only); openhull_fbm_probe reads a DELFTship "
             ".fbm project envelope (preview/metadata/stream; the geometry "
-            "block is not decoded, so it is inspection, not an importer). " +
+            "block is not decoded, so it is inspection, not an importer). "
+            "Statutory inputs (2026-12-09): openhull_tonnage computes the "
+            "ITC 1969 GT/NT from declared volumes with the three "
+            "convention limits (a calculator, not a survey); "
+            "openhull_inclining reduces an inclining trial to GM/zG by "
+            "least squares on the shift moments; "
+            "openhull_floodable_length builds the margin-line tangent "
+            "limit waterlines and the compartment that floods to each "
+            "(wall-sided above the tabulated top; flat deck = one line). " +
             "The toolchain "
             "refuses out-of-applicability inputs with a stated reason — "
             "never bypass a refusal by editing the guard; fix the task "
@@ -1527,6 +1648,9 @@ def build_server():
         (tool_hull_cage, "openhull_hull_cage"),
         (tool_hull_curvature, "openhull_hull_curvature"),
         (tool_fbm_probe, "openhull_fbm_probe"),
+        (tool_tonnage, "openhull_tonnage"),
+        (tool_inclining, "openhull_inclining"),
+        (tool_floodable_length, "openhull_floodable_length"),
         (tool_hull_model, "openhull_hull_model"),
         (tool_hull_ffd, "openhull_hull_ffd"),
         (tool_hull_stl, "openhull_hull_stl"),
