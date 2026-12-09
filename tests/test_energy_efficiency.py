@@ -266,7 +266,7 @@ def test_a4_phase_refused() -> None:
 
 
 def test_a5_no_energy_block_means_no_section() -> None:
-    from openhull.cli import _energy_summary
+    from openhull.chains import _energy_summary
 
     spec = ShipSpec(ship_type="bulk_carrier", deadweight=45000.0)
     data = {"requirements": {"deadweight_t": 45000.0,
@@ -275,7 +275,7 @@ def test_a5_no_energy_block_means_no_section() -> None:
 
 
 def test_a5_energy_block_payload_shape() -> None:
-    from openhull.cli import _energy_summary
+    from openhull.chains import _energy_summary
 
     spec = ShipSpec(ship_type="bulk_carrier", deadweight=45000.0)
     data = {
@@ -300,7 +300,7 @@ def test_a5_energy_block_payload_shape() -> None:
 
 
 def test_a5_incomplete_energy_block_refused() -> None:
-    from openhull.cli import _energy_summary
+    from openhull.chains import _energy_summary
 
     spec = ShipSpec(ship_type="bulk_carrier", deadweight=45000.0)
     data = {
@@ -328,7 +328,7 @@ def test_a5_attained_cii_matches_g1_formula() -> None:
 
 
 def test_a5_non_marpol_type_declares_skip() -> None:
-    from openhull.cli import _energy_summary
+    from openhull.chains import _energy_summary
 
     spec = ShipSpec(ship_type="tug_harbour", deadweight=3000.0)
     data = {

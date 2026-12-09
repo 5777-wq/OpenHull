@@ -54,7 +54,6 @@ from .chains import (
     _write_optional_chart,
     run_taskbook,
 )
-from .chains import _energy_summary  # noqa: F401 - re-exported for tests
 
 _STDOUT_VAR: contextvars.ContextVar[io.TextIOBase | None] = contextvars.ContextVar(
     "_openhull_cli_stdout", default=None)
