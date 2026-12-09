@@ -142,9 +142,9 @@ is semantic (MAJOR.MINOR.PATCH).
   the 45-minute CI budget, while a healthy 63 s test on a slow 2-core
   runner is not mistaken for a flake.  The 19 tests measured at ≥8 s
   carry the `slow` marker: `uv run pytest -m "not slow"` runs the other
-  922 as the local fast lane (922 passed / 0 skipped in 373.12 s), and
-  CI keeps the full suite — the marker is a local loop, not a coverage
-  reduction.
+  922 as the local fast lane (922 passed / 0 skipped in 373.12 s on a
+  host carrying the private JBC archive), and CI keeps the full suite —
+  the marker is a local loop, not a coverage reduction.
 - **The MCP surface was never exercised in CI** — every workflow
   revision installed only `--extra seakeeping`, so the 8 tests behind
   the optional `mcp` extra were skipped on every push from the first
@@ -153,9 +153,13 @@ is semantic (MAJOR.MINOR.PATCH).
   reported 941 total but 933 passed + 8 skipped. CI now installs
   `--extra seakeeping --extra mcp` and runs `pytest -q -rs`; the two
   MCP test files go from 40 passed + 8 skipped to 48 passed; the full
-  suite is 941 collected / 941 passed / 0 skipped in 604.28 s, and CI
-  reports the three counts separately instead of one ambiguous total
-  (review round 6, items 15 and 16).
+  suite is 941 collected in 604.28 s — 941 passed / 0 skipped where the
+  private JBC IGES archive is available locally, and 931 passed +
+  10 skipped on CI, where those ten archive-gated tests skip by design
+  (the archive is a private asset and stays out of the repository).
+  CI reports the three counts separately instead of one ambiguous
+  total (review round 6, items 15 and 16; the CI-condition count is
+  pinned in round 7, item 17).
 
 ## [1.12.0] - 2026-12-05
 
