@@ -38,6 +38,15 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = [
     "pytest>=9.1.1",
+    # pinned to the version CI runs (review round 2, item 12): the lint
+    # gate must be reproducible from the lockfile, not fetched ad hoc
+    "ruff==0.17.6",
+    # test-only: test_subdiv_and_cad_pdf reads the exported PDF to check
+    # its vector content.  It was previously installed by hand, which is
+    # why a clean environment failed at collection (lockfile round).
+    # <2: the 2.x line is a meta-package that pulls the layout/LLM
+    # stack (onnxruntime, pymupdf4llm); 1.26 is the plain reader.
+    "pymupdf>=1.24,<2",
 ]
 
 [tool.pytest.ini_options]
@@ -51,7 +60,8 @@ markers = [
 # round-9 (2026-09-30): the project's guard/whitelist discipline needed
 # a static-check gate to match.  Pragmatic set: real errors and likely
 # bugs; line length is not enforced (table data and citation blocks
-# carry long lines by design).  Run: `uvx ruff check src tests`
+# carry long lines by design).  Run: `uv run ruff check src tests`
+# (ruff is pinned in the dev group so CI and local runs use one version)
 line-length = 100
 target-version = "py311"
 

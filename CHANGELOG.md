@@ -120,6 +120,18 @@ is semantic (MAJOR.MINOR.PATCH).
   its layer widths to the ISO series with `$LWDISPLAY` on.  The
   table-only DXF golden was regenerated with the change
   (`test_a9_legacy_dxf_bytes_unchanged`).
+- **Lockfile moved to the official PyPI index; ruff pinned in `dev`** —
+  `uv.lock` recorded 1 303 Tsinghua mirror download URLs, so a clean
+  checkout outside that network depended on a third-party mirror
+  staying up.  Regenerated with
+  `UV_INDEX_URL=https://pypi.org/simple uv lock`: zero mirror strings,
+  79 official registry records.  `ruff==0.17.6` now sits in the dev
+  dependency group, so local and CI lint use the same version from the
+  lockfile (CI no longer fetches `uvx ruff@0.17.6` ad hoc), and the
+  workflow runs `uv sync --frozen` / `uv run --frozen` so a lockfile
+  that disagrees with `pyproject.toml` fails the build instead of being
+  silently refreshed.  CONTRIBUTING records the regeneration command
+  and the mirror-override rule (never `uv lock` through a mirror).
 
 ## [1.12.0] - 2026-12-05
 

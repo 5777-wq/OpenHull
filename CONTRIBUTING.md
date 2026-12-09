@@ -57,10 +57,25 @@ uv sync --extra seakeeping --extra mcp
 
 - Python ≥ 3.11, src layout, type annotations on every public
   function, dataclasses validated at construction.
+- **Lockfile provenance.** `uv.lock` records absolute download URLs, so
+  it must be generated against the official index — locking through a
+  mirror bakes that mirror into every entry. Regenerate with:
+
+  ```bash
+  NO_PROXY='*' UV_INDEX_URL=https://pypi.org/simple uv lock
+  ```
+
+  On a mirrored network, override the index for a local sync only
+  (`UV_INDEX_URL=<mirror> uv sync --frozen`); never run `uv lock`
+  through the mirror. CI runs `uv sync --frozen`, so a lockfile that
+  disagrees with `pyproject.toml` fails the build instead of being
+  silently refreshed.
 - Core runtime dependencies are deliberately lean: `numpy`,
   `matplotlib`, `ezdxf`, `pyyaml`, and `geomdl` (plus lazy-imported
   optional extras: `capytaine`, `mcp`, and planned lightweight local
   web `gui` adapters).
+- Lint and test tools live in the `dev` dependency group:
+  `uv run ruff check src tests` and `uv run pytest`.
 - New computational methods should register behind the existing
   strategy/registry pattern with a stable id, whitelist citation and
   applicability range (AGENTS.md section 8).

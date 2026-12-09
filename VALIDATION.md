@@ -1332,7 +1332,7 @@ byte 153.  `cli.main` now reconfigures both streams to UTF-8 at entry;
 | forced cp936 pipe | `PYTHONIOENCODING=cp936` on the child still yields UTF-8 on the pipe; `json.loads` succeeds and the taskbook id survives | `test_json_stdout_stays_utf8_even_under_a_cp936_pipe` |
 | original anchors | both process-boundary purity tests pass on the Chinese Windows host | `test_json_output_is_pure_at_the_process_boundary`, `test_json_purity_at_process_boundary` |
 | Windows EOL root cause | `.gitattributes` pins `* text=auto eol=lf`; `git diff --numstat` on a CRLF worktree file shows only the content change, not a whole-file rewrite | `git diff --numstat` review |
-| CI | one workflow (`tests.yml`) with a pinned ruff job, matrix `python-version` wired to setup-uv, official-index env and a 45-minute pytest timeout; `ci.yml` removed | workflow review |
+| CI | one workflow (`tests.yml`): a ruff job running the dev-group pin via `uv run --frozen`, matrix `python-version` wired to setup-uv, and a 45-minute pytest timeout; `uv sync --frozen` makes lock/pyproject drift fail the build; `ci.yml` removed | workflow review |
 | `.fbm` tool parity | `tool_fbm_probe` exposes `timeout_s`; the MCP round-trip passes it through | `test_mcp_fbm_probe_writes_preview_and_stream` |
 | tool-count wording | `docs/mcp.md` marks the six main-only tools with † and states 23 released / 29 on main | docs review |
 | EN/ZH whitelist parity | `AGENTS.md` and `AGENTS_zh.md` §5 now carry the same 25 sections; the three translated sections resolve the dangling “2026-10-05 entry” references | `grep -c '^**'` review |
@@ -1350,12 +1350,13 @@ byte 153.  `cli.main` now reconfigures both streams to UTF-8 at entry;
 | Inclining exact | Δ = 10 000 t, KM = 8 m, three shifts with tanφ = 0.1: GM = M/(Δ tanφ) = 1 000/(10 000×0.1) = 1.0 m, zG = 8−1 = 7.0 m, zero residual | `test_least_squares_recovers_the_exact_gm` |
 | Inclining noise | four readings with ±0.10–0.15° noise: GM within 1 %, residual < 0.05 m | `test_least_squares_absorbs_reading_noise` |
 | Inclining xG | zB = 4, BM = 4, trim 2°, xB = 1: xG = 1.1047 m | `test_zg_uses_km_and_xg_uses_trim` |
-| Floodable barge (analytic) | 100 × 20 m barge, D = 12, d = 6, μ = 1: closed form l = L(1 − d/H) with H = D − 0.076 = 11.924 → **49.678 m**, centroid 50 m; μ = 0.5 doubles the target volume and l; μ = 0.4 cannot reach the limit even with the whole ship | `test_flat_deck_barge_matches_the_hand_calculation`, `test_permeability_scales_the_compartment_volume`, `test_permeability_so_low_the_whole_ship_cannot_reach_the_limit` |
+| Floodable barge (analytic) | 100 × 20 m barge, D = 12, d = 6, μ = 1: closed form l = L(1 − d/H) with H = D − 0.076 = 11.924 → **49.681 m** (11 848 / 238.48 = 49.681 315…), centroid 50 m; μ = 0.5 doubles the target volume and l; μ = 0.4 cannot reach the limit even with the whole ship | `test_flat_deck_barge_matches_the_hand_calculation`, `test_permeability_scales_the_compartment_volume`, `test_permeability_so_low_the_whole_ship_cannot_reach_the_limit` |
 | Floodable Series 60 | D = 24.75, d = 16.5: l = **81.59 m** (lost 90 000 m³, centroid 141.35 m, compartment 100.5–182.1 m); μ = 0.85 → 96.02 m. These are the validated algorithm's application to the Series 60 margin-line area curve, NOT an independent hand anchor — the independent anchor is the rectangular-barge closed form above. | `test_series60_flat_deck_gives_a_finite_length` |
 | Floodable sheer fan | a 1.5 m sine sheer produces ≥3 tangent records, every line at/below the margin line | `test_a_deck_sheer_profile_produces_the_tangent_fan` |
 | Refusals | margin below the tabulated top, draft above the top, missing deck, μ/F outside (0,1] each refuse with four elements | `test_refuses_*` in `test_floodable_length.py`, `test_tonnage.py`, `test_inclining.py` |
 | Atomic save | a simulated `os.replace` failure leaves the ledger byte-identical and no `.tmp` sibling | `test_save_is_atomic_and_leaves_no_temporary_file` |
-| CI | `.github/workflows/tests.yml` gains a ruff job (pinned 0.17.6) and a 45-minute pytest timeout | workflow review |
+| CI | `.github/workflows/tests.yml` runs ruff from the dev group (pinned 0.17.6) and the suite with `--frozen`, 45-minute timeout; lock/pyproject drift now fails instead of silently re-locking | workflow review |
+| Lockfile provenance | all 1 303 Tsinghua mirror URLs replaced by the official PyPI registry (0 mirror strings, 79 `pypi.org/simple` records); `uv lock --check` passes under the official index; ruff 0.17.6 enters the dev group. CONTRIBUTING records that `uv lock` must be generated with `UV_INDEX_URL=https://pypi.org/simple` — a mirror-locked repo re-grows the mirror URLs | `grep -c 'tsinghua' uv.lock` = 0; `NO_PROXY='*' UV_INDEX_URL=https://pypi.org/simple uv lock --check` |
 
 ## Reproducing
 
