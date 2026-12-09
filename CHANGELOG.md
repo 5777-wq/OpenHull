@@ -83,6 +83,15 @@ is semantic (MAJOR.MINOR.PATCH).
   dependency that would have become an import cycle once `cli` turns
   into a package. No numerical or behavioural change; the 922-test fast
   lane and the full suite pin it.
+- **CLI is now a package (`openhull.cli`)** — `cli.py` became
+  `cli/__init__.py` with a `cli/__main__.py`, so both the
+  `openhull.cli:main` console entry point and `python -m openhull.cli`
+  (the MCP server's subprocess path) keep working. Inside the package
+  the 68 relative imports were rebased one level (`from .x` →
+  `from ..x`), and the lazy `write_tradeoff_chart` export now resolves
+  `..optimize` instead of `.optimize` — the one behaviour the MCP
+  optimize test caught before the suite ran. Pure move otherwise; the
+  fast lane and the full suite pin it.
 
 ### Fixed
 

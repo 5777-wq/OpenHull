@@ -38,8 +38,8 @@ import sys
 from importlib import import_module
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from .spec import SpecValidationError, within_band
-from .chains import (
+from ..spec import SpecValidationError, within_band
+from ..chains import (
     _CWD_VAR,
     _HYDRO_COLUMNS,
     _draft_is_hard,
@@ -107,7 +107,9 @@ def __getattr__(name: str):
     spec = _LAZY_EXPORTS.get(name)
     if spec is not None:
         mod_name, attr = spec
-        val = getattr(import_module(f".{mod_name}", __package__), attr)
+        # cli is a package now: ".." resolves relative to openhull, not
+        # openhull.cli (the module-era code used "." with __package__)
+        val = getattr(import_module(f"..{mod_name}", __package__), attr)
         globals()[name] = val
         return val
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
@@ -142,7 +144,7 @@ def _resolve_balance(data: dict, spec, declared_draft: float):
     subcommand.  optimize refuses hard mode instead (B/T is its scan
     axis - silently scanning a different ship is the one option this
     tool does not take)."""
-    from .weight_balance import (
+    from ..weight_balance import (
         solve_weight_balance,
         solve_weight_balance_for_draft,
     )
@@ -442,7 +444,7 @@ _WORKSPACE_NOTE = (
     "on every command or the ledger will not carry them across calls")
 
 def _teaching_note(command: str):
-    from .teaching import TEACHING_NOTES
+    from ..teaching import TEACHING_NOTES
 
     return TEACHING_NOTES[command]
 
@@ -454,7 +456,7 @@ def _resolve_parent(name: str):
     scales; the JBC Cb 0.8580 / Cm 0.9981 / LCB anchor set) - reading
     them from the builders keeps the coefficients as registry data
     instead of duplicating numbers here."""
-    from .geometry import (
+    from ..geometry import (
         PARENT_HULL_ALGORITHMS,
         jbc_parent_offsets,
         load_parent_offsets,
@@ -490,7 +492,7 @@ def _is_grid_csv(path: str) -> bool:
 
 
 def _hull_ctx(args):
-    from .workspace import Workspace
+    from ..workspace import Workspace
 
     ws = Workspace.load(_path(args.workspace))
     return ws, ws.hull(args.hull_id), ws.table(args.hull_id)
@@ -499,8 +501,8 @@ def _hull_ctx(args):
 def _run_hull_template(args) -> int:
     """hull-template: build a parametric template (parent ->
     mother-ship scale -> Lackenby) and register it under a handle."""
-    from .hull_templates import build_template
-    from .workspace import Workspace
+    from ..hull_templates import build_template
+    from ..workspace import Workspace
 
     build = build_template(
         args.parent, lpp=args.lpp, beam=args.beam, draft=args.draft,
@@ -529,7 +531,7 @@ def _run_hull_model(args) -> int:
     NOT registered into the shared ledger (raw IGES carries its own
     units and need not be watertight; the ledger's snapshots are
     metres/offsets-backed)."""
-    from .hull_model import HullModel
+    from ..hull_model import HullModel
 
     file_path = _path(args.file)
     model = HullModel.from_iges(str(file_path), name=file_path.stem)
@@ -565,7 +567,7 @@ def _run_hull_model(args) -> int:
         doc["mesh_vertices"] = int(len(mesh.vertices))
         doc["mesh_triangles"] = int(len(mesh.triangles))
     if args.diagnose_seams or args.stitch or args.stl:
-        from .hull_stitch import diagnose_mesh_seams, stitch_model_mesh
+        from ..hull_stitch import diagnose_mesh_seams, stitch_model_mesh
 
         if args.stitch:
             stitched_res = stitch_model_mesh(
@@ -581,7 +583,7 @@ def _run_hull_model(args) -> int:
                 mesh, weld_tol=args.weld_tol,
             ).to_dict()
         if args.stl:
-            from .cfd_export import write_watertight_stl
+            from ..cfd_export import write_watertight_stl
 
             rep = write_watertight_stl(
                 mesh.vertices,
@@ -599,7 +601,7 @@ def _run_hull_model(args) -> int:
         # A轮: put the model under a handle in the registry beside the
         # ledger - the workbench then renders it WITHOUT this process
         # (the registry carries the identity, the file stays the truth)
-        from .model_registry import register_model, registry_path_for
+        from ..model_registry import register_model, registry_path_for
 
         lo, hi = mesh.bounds()
         ws_path = _path(args.workspace)
@@ -623,9 +625,9 @@ def _run_hull_model(args) -> int:
 
 def _run_hull_register(args) -> int:
     """hull-register: put a hull under a handle in the shared ledger."""
-    from .geometry import load_offsets_csv
-    from .hull_import import load_offsets_grid_csv, load_scattered_offsets
-    from .workspace import Workspace
+    from ..geometry import load_offsets_csv
+    from ..hull_import import load_offsets_grid_csv, load_scattered_offsets
+    from ..workspace import Workspace
 
     if args.parent and args.csv:
         raise RuntimeError(
@@ -691,9 +693,9 @@ def _run_hull_register(args) -> int:
 
 def _run_hull_lines(args) -> int:
     """hull-lines: true plane-surface curves for a registered hull."""
-    from .drawing import save_lines_plan_dxf
-    from .intersections import curves_for_drawing, cut_all, parse_plane_spec, skin_mesh
-    from .surface import fit_offsets_surface, raw_offsets_for_drawing
+    from ..drawing import save_lines_plan_dxf
+    from ..intersections import curves_for_drawing, cut_all, parse_plane_spec, skin_mesh
+    from ..surface import fit_offsets_surface, raw_offsets_for_drawing
 
     _ws, snap, table = _hull_ctx(args)
     planes = parse_plane_spec(args.planes, table)
@@ -733,7 +735,7 @@ def _run_hull_lines(args) -> int:
         doc["dxf"] = dxf_path
         _perr(f"lines-plan DXF -> {dxf_path}")
     if args.cad_dxf or args.svg or args.pdf or args.dwg:
-        from .cad_layout import (
+        from ..cad_layout import (
             save_engineering_lines_dwg,
             save_engineering_lines_dxf,
             save_engineering_lines_pdf,
@@ -791,14 +793,14 @@ def _run_hull_lines(args) -> int:
 
 def _run_hull_attitude(args) -> int:
     """hull-attitude: trimmed waterplane + two-path buoyancy."""
-    from .attitude import (
+    from ..attitude import (
         Attitude,
         buoyancy_at_attitude,
         waterline_at_attitude,
         waterplane_properties,
     )
-    from .intersections import skin_mesh
-    from .surface import fit_offsets_surface
+    from ..intersections import skin_mesh
+    from ..surface import fit_offsets_surface
 
     _ws, snap, table = _hull_ctx(args)
     att = Attitude(draft_mid_m=args.draft, trim_deg=args.trim)
@@ -829,8 +831,8 @@ def _run_hull_attitude(args) -> int:
 
 def _run_hull_iges(args) -> int:
     """hull-iges: export the registered hull's fitted skin as IGES."""
-    from .iges import save_skin_iges
-    from .surface import fit_offsets_surface
+    from ..iges import save_skin_iges
+    from ..surface import fit_offsets_surface
 
     _ws, _snap, table = _hull_ctx(args)
     skin = fit_offsets_surface(table)
@@ -871,7 +873,7 @@ def _float_list(spec: str, name: str) -> list[float]:
 
 def _run_hull_kn(args) -> int:
     """hull-kn: the KN cross-curve table for a registered hull."""
-    from .b2 import kn_table
+    from ..b2 import kn_table
 
     _ws, snap, table = _hull_ctx(args)
     deltas = _float_list(args.displacements, "--displacements")
@@ -943,7 +945,7 @@ def _run_hull_compartments(args) -> int:
     table) of declared compartments intersected with a registered hull.
     Input: a light compartment file, a full task book's arrangement
     block, or (default) the declared bulk-carrier scheme."""
-    from .compartments import compartment_volumes
+    from ..compartments import compartment_volumes
 
     _ws, snap, table = _hull_ctx(args)
     arrangement = _resolve_arrangement(args, snap, table)
@@ -1011,7 +1013,7 @@ def _resolve_arrangement(args, snap, table):
     block, or the default bulk-carrier scheme."""
     import numpy as _np
 
-    from .arrangement import (
+    from ..arrangement import (
         arrangement_from_compartments_block,
         arrangement_from_taskbook,
         default_bulk_carrier_arrangement,
@@ -1044,8 +1046,8 @@ def _run_hull_loading(args) -> int:
     """hull-loading: assemble a standard loading condition (declared
     lightship + compartment fill items), balance it with the Stage
     3.1 B2 chain and summarize the corrected initial stability."""
-    from .compartments import compartment_volumes as _cap_gate
-    from .loading import condition_from_dict, load_condition
+    from ..compartments import compartment_volumes as _cap_gate
+    from ..loading import condition_from_dict, load_condition
 
     if not args.condition:
         raise SpecValidationError(
@@ -1095,8 +1097,8 @@ def _run_hull_damage(args) -> int:
     """hull-damage: the deterministic damage case (lost buoyancy) on
     top of a declared loading condition - damaged equilibrium, damage
     GZ curve and the whitelisted criteria checks."""
-    from .damage import damage_report, parse_damage_spec
-    from .loading import condition_from_dict
+    from ..damage import damage_report, parse_damage_spec
+    from ..loading import condition_from_dict
 
     if not args.condition:
         raise SpecValidationError(
@@ -1140,7 +1142,7 @@ def _run_hull_strength(args) -> int:
     """hull-strength: the still-water girder (trapezoid weight minus
     the hull's buoyancy) plus the rule wave bending, checked against
     the allowable hull-girder stress (Stage 3.6)."""
-    from .strength import (
+    from ..strength import (
         girder_strength_report,
         rule_wave_bending,
         still_water_girder,
@@ -1207,8 +1209,8 @@ def _run_hull_ffd(args) -> int:
     REAL FFD; the deformed table registers under a NEW handle, so the
     variation is a first-class ledger citizen (lines, attitude, IGES,
     GUI all work on it)."""
-    from .hull_ffd import bulge_table
-    from .hydrostatics import hydrostatics_at
+    from ..hull_ffd import bulge_table
+    from ..hydrostatics import hydrostatics_at
 
     ws, snap, table = _hull_ctx(args)
     x_frac, amp, length_frac = (float(v) for v in args.bulge)
@@ -1247,8 +1249,8 @@ def _run_hull_unfold(args) -> int:
     optionally write the 1:1 DXF parts drawing.  The developability
     gate runs INSIDE unfold_panel: a doubly-curved panel refuses with
     its measured drift - that refusal IS the answer, not a failure."""
-    from .drawing import save_plate_dxf
-    from .plate_unfold import table_panel_grid, unfold_panel
+    from ..drawing import save_plate_dxf
+    from ..plate_unfold import table_panel_grid, unfold_panel
 
     _ws, snap, table = _hull_ctx(args)
     x_lo, x_hi = _parse_span(args.x, "x")
@@ -1288,7 +1290,7 @@ def _run_gui(args) -> int:
     screen live (Stage 1, g1/g2 anchors)."""
     import webbrowser
 
-    from .gui_server import GuiServer
+    from ..gui_server import GuiServer
     ws_path = str(_path(args.workspace))
     server = GuiServer(workspace=ws_path, port=args.port)
     url = server.url()
@@ -2322,9 +2324,9 @@ def _run_run(args) -> int:
 
 def _run_rao(args) -> None:
     """Zero-speed rigid-body RAOs on the transformed real hull (3.8-2)."""
-    from .hydrostatics import hydrostatic_draft_rows, hydrostatics_table
-    from .linesplan import parent_to_taskbook
-    from .seakeeping_bem import CapytaineUnavailable, compute_rigid_rao
+    from ..hydrostatics import hydrostatic_draft_rows, hydrostatics_table
+    from ..linesplan import parent_to_taskbook
+    from ..seakeeping_bem import CapytaineUnavailable, compute_rigid_rao
 
     data = _load_taskbook(args.taskbook)
     spec, declared = _ship_spec_from_taskbook(data)
@@ -2417,15 +2419,15 @@ def _run_check(args) -> int:
     transform, IS Code criteria, cavitation, seakeeping) are listed as
     full-chain-only instead of being guessed at.
     """
-    from .main_dimensions import (
+    from ..main_dimensions import (
         B_OVER_T_BAND,
         FN_BAND,
         GRAVITY,
         L_OVER_B_BAND,
         L_OVER_DEPTH_BAND,
     )
-    from .resistance import AYRE_V_SQRT_L_MAX, AYRE_V_SQRT_L_MIN, C0_FAMILY_BAND
-    from .weight_balance import (
+    from ..resistance import AYRE_V_SQRT_L_MAX, AYRE_V_SQRT_L_MIN, C0_FAMILY_BAND
+    from ..weight_balance import (
         solve_weight_balance,
         solve_weight_balance_for_draft,
     )
@@ -2557,13 +2559,13 @@ def _service_kn(spec) -> float:
 
 
 def _run_optimize(args) -> None:
-    from .optimize import (
+    from ..optimize import (
         ScanConfig,
         SweepGrid,
         design_space_scan,
         pareto_front,
     )
-    from .weight_balance import (
+    from ..weight_balance import (
         solve_weight_balance,
         solve_weight_balance_for_draft,
     )
@@ -2812,7 +2814,7 @@ def _run_optimize(args) -> None:
 
 def _run_calcbook(args) -> int:
     """calcbook: generate a textbook-traceable AuditTrace calculation book."""
-    from .calcbook import (
+    from ..calcbook import (
         build_calcbook,
         render_calcbook_html,
         render_calcbook_latex,
@@ -2849,7 +2851,7 @@ def _run_calcbook(args) -> int:
 
 def _run_hull_stl(args) -> int:
     """hull-stl: export single watertight CFD STL or parametric variant batch."""
-    from .cfd_export import export_cfd_batch, export_hull_stl
+    from ..cfd_export import export_cfd_batch, export_hull_stl
 
     _ws, _snap, table = _hull_ctx(args)
     if args.batch_dir:
@@ -2912,7 +2914,7 @@ def _run_hull_stl(args) -> int:
 
 def _run_mercier_savitsky(args) -> int:
     """mercier-savitsky: transition-craft resistance regression."""
-    from .mercier_savitsky import mercier_savitsky_resistance
+    from ..mercier_savitsky import mercier_savitsky_resistance
 
     res = mercier_savitsky_resistance(
         lpp_m=args.lpp,
@@ -2938,7 +2940,7 @@ def _run_mercier_savitsky(args) -> int:
 def _run_manoeuvring(args) -> int:
     """manoeuvring: Nomoto K/T indices (refuses bare L/B/T calls cleanly)."""
     import math as _math
-    from .manoeuvring import (
+    from ..manoeuvring import (
         ManoeuvringDerivatives,
         kt_from_dimensions,
         kt_from_measured,
@@ -3002,7 +3004,7 @@ def _run_manoeuvring(args) -> int:
 
 def _run_energy_efficiency(args) -> int:
     """energy-efficiency: EEDI/EEXI attained vs required + CII rating."""
-    from .energy_efficiency import cii, eedi, eexi, marpol_ship_type
+    from ..energy_efficiency import cii, eedi, eexi, marpol_ship_type
 
     doc: dict = {
         "ok": True,
@@ -3050,9 +3052,9 @@ def _run_energy_efficiency(args) -> int:
 
 def _run_hull_curvature(args) -> int:
     """hull-curvature: curvature comb of one section (table or cage)."""
-    from .hull_curvature import section_curvature
-    from .model_registry import get_subdiv_cage, subdiv_path_for
-    from .subdiv_hull import SubdivControlNet
+    from ..hull_curvature import section_curvature
+    from ..model_registry import get_subdiv_cage, subdiv_path_for
+    from ..subdiv_hull import SubdivControlNet
 
     import numpy as np
 
@@ -3119,7 +3121,7 @@ def _run_hull_curvature(args) -> int:
 
 def _run_fbm_probe(args) -> int:
     """fbm-probe: read a DELFTship project envelope (preview + metadata)."""
-    from .fbm_import import read_fbm
+    from ..fbm_import import read_fbm
 
     container = read_fbm(_path(args.file))
     doc = container.to_dict()
@@ -3139,7 +3141,7 @@ def _run_fbm_probe(args) -> int:
 
 def _run_tonnage(args) -> int:
     """tonnage: ITC 1969 GT/NT from declared volumes or a registered hull."""
-    from .tonnage import tonnage, tonnage_from_hull
+    from ..tonnage import tonnage, tonnage_from_hull
 
     if args.hull_id:
         if args.depth is None:
@@ -3184,7 +3186,7 @@ def _run_tonnage(args) -> int:
 
 def _run_inclining(args) -> int:
     """inclining: least-squares GM/zG from a trial's shift table."""
-    from .inclining import inclining_experiment
+    from ..inclining import inclining_experiment
 
     shifts = []
     for raw in args.shift:
@@ -3215,7 +3217,7 @@ def _run_inclining(args) -> int:
 
 def _run_floodable_length(args) -> int:
     """floodable-length: margin-line tangent fan + compartment solve."""
-    from .floodable_length import floodable_length
+    from ..floodable_length import floodable_length
 
     _ws, _snap, table = _hull_ctx(args)
     doc = floodable_length(
@@ -3233,12 +3235,12 @@ def _run_floodable_length(args) -> int:
 
 def _run_hull_cage(args) -> int:
     """hull-cage: editable Catmull-Clark cage from a registered hull."""
-    from .hull_cage import (
+    from ..hull_cage import (
         cage_deviation,
         cage_from_offsets,
         cage_hydrostatic_report,
     )
-    from .model_registry import save_subdiv_cage, subdiv_path_for
+    from ..model_registry import save_subdiv_cage, subdiv_path_for
 
     _ws, snap, table = _hull_ctx(args)
     draft_m = (float(args.draft) if args.draft is not None
@@ -3288,19 +3290,19 @@ def _run_hull_cage(args) -> int:
 
 def _run_hull_subdiv(args) -> int:
     """hull-subdiv: crease Catmull-Clark hull modeling + one-shot PDF/DXF/STL delivery."""
-    from .cad_layout import (
+    from ..cad_layout import (
         save_engineering_lines_dwg,
         save_engineering_lines_dxf,
         save_engineering_lines_pdf,
         save_engineering_lines_svg,
     )
-    from .cfd_export import write_watertight_stl
-    from .hull_mesh import model_mesh_volume
-    from .hull_stitch import cut_triangle_mesh, diagnose_mesh_seams
-    from .hydrostatics import hydrostatics_at
-    from .intersections import CutPlane, curves_for_drawing
-    from .model_registry import save_subdiv_cage, subdiv_path_for
-    from .subdiv_hull import (
+    from ..cfd_export import write_watertight_stl
+    from ..hull_mesh import model_mesh_volume
+    from ..hull_stitch import cut_triangle_mesh, diagnose_mesh_seams
+    from ..hydrostatics import hydrostatics_at
+    from ..intersections import CutPlane, curves_for_drawing
+    from ..model_registry import save_subdiv_cage, subdiv_path_for
+    from ..subdiv_hull import (
         SUBDIV_PRESETS,
         SubdivControlNet,
         preset_subdiv_hull,
@@ -3308,7 +3310,7 @@ def _run_hull_subdiv(args) -> int:
         subdiv_to_model_mesh,
         subdiv_to_offsets_table,
     )
-    from .workspace import Workspace
+    from ..workspace import Workspace
 
     if args.net and args.preset:
         raise SpecValidationError(
@@ -3534,6 +3536,3 @@ def _package_version() -> str:
     except PackageNotFoundError:
         return "0.0.0.dev0"
 
-
-if __name__ == "__main__":  # pragma: no cover
-    raise SystemExit(main())
