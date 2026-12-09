@@ -98,6 +98,12 @@ is semantic (MAJOR.MINOR.PATCH).
   imports them after the shared JSON emitter and hull-context helpers
   are defined. No behaviour change; 40 targeted tests and the 922-test
   fast lane pin it.
+- **Performance commands moved to `cli/performance.py`** — the
+  `mercier-savitsky`, `manoeuvring` and `energy-efficiency` handlers
+  moved verbatim (3/3 AST segments identical to the package
+  `__init__`); they import the chain-level `_path` /
+  `_load_yaml_mapping` helpers and the package JSON emitter. No
+  behaviour change; 43 targeted tests and the fast lane pin it.
 
 ### Fixed
 
