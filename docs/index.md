@@ -11,6 +11,12 @@
 > 🏠 官网主页：[openhull.pages.dev](https://openhull.pages.dev/)
 > 📦 代码仓库：[github.com/5777-wq/OpenHull](https://github.com/5777-wq/OpenHull)
 
+<p align="center">
+  <a href="assets/openhull_poster.jpg">
+    <img src="assets/openhull_poster.jpg" alt="OpenHull — 开源白盒船舶设计与水动力计算引擎" width="480" />
+  </a>
+</p>
+
 ## 三步跑通
 
 **① 写任务书** —— 一份 YAML（船型、载重吨、服务航速、航区），参考

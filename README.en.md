@@ -20,6 +20,12 @@ design report — with **every number traceable to a formula whitelist**.
 
 **English** | [简体中文](README.md)
 
+<br/>
+
+<a href="docs/assets/openhull_poster.jpg">
+  <img src="docs/assets/openhull_poster.jpg" alt="OpenHull — Whitebox Naval Design & Hydrodynamics Engine" width="520" />
+</a>
+
 </div>
 
 ---
