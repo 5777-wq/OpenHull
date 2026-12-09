@@ -150,6 +150,7 @@ Every module adheres to OpenHull's **three-tier verification ladder**:
 | Layer | Existing Modules | Current Role |
 |---|---|---|
 | **Spec & Core** | `spec.py`, `optimize.py` | Unit-checked `ShipSpec` & `SpecValidationError`, `L/B × B/T × Cb` design-space scan |
+| **Design Chain** | `chains.py` | Shared `run_taskbook` entry point and its loading / propeller / hydrostatics helper closure, consumed by both the CLI and `calcbook.py`; `cli` re-exports the names so the command surface is unchanged |
 | **Sizing & Weight** | `main_dimensions.py`, `weight_balance.py`, `freeboard.py`, `arrangement.py` | Bulk-carrier sizing, Norman displacement balance, ICLL-1966 Type-B freeboard, GA schematic |
 | **Hull & CAD** | `geometry.py`, `linesplan.py`, `fairness.py`, `surface.py`, `iges.py`, `intersections.py`, `drawing.py` | Series 60 & analytic JBC offsets, Lackenby transform, fairness diagnostics, bicubic B-spline skin (`geomdl`), IGES-128 export/import, arbitrary plane slicing (`A`), DXF/SVG lines (`drawing.py`) |
 | **Hydrostatics & Stability** | `hydrostatics.py`, `hydrostatics_chart.py`, `stability.py`, `attitude.py` *(WIP)* | Bonjean & even-keel hydrostatics, GZ curve, IMO 2008 IS Code & weather criterion, free surface; `attitude.py` (`B1` trimmed waterplane/clipping under Stage 0 completion) |

@@ -70,6 +70,20 @@ is semantic (MAJOR.MINOR.PATCH).
   decoded yet (dossier D.5), so this is a read-only inspection step,
   not a hull importer.
 
+### Changed
+
+- **Design chain extracted from the CLI (`openhull.chains`)** — the
+  first step of the CLI package split: `run_taskbook` and the 20-symbol
+  helper closure it uses (task-book loading, schema refusal, propeller
+  sizing, hydrostatics rows) moved verbatim to `chains.py`; all 20
+  definitions are byte-identical to the previous `cli.py`. `cli`
+  re-exports the same names, so `openhull.cli.run_taskbook` /
+  `run_captured` keep working, while `calcbook` now imports
+  `chains.run_taskbook` instead of `cli.run_taskbook` — the reverse
+  dependency that would have become an import cycle once `cli` turns
+  into a package. No numerical or behavioural change; the 922-test fast
+  lane and the full suite pin it.
+
 ### Fixed
 
 - **CLI stdout is UTF-8 regardless of the Windows locale** — the

@@ -824,7 +824,7 @@ def build_calcbook_from_summary(
     """Assemble a :class:`CalcBook` from a ``run_taskbook`` summary dict.
 
     Args:
-        summary: Summary mapping produced by :func:`openhull.cli.run_taskbook`.
+        summary: Summary mapping produced by :func:`openhull.chains.run_taskbook`.
         mode: ``"teaching"`` (includes plain-language physical notes) or
             ``"engineering"`` (compact formula/guard trace only).
     """
@@ -859,7 +859,7 @@ def build_calcbook(
     hydro_step: float = 0.1,
 ) -> CalcBook:
     """Run ``taskbook_path`` through the design chain and build its CalcBook."""
-    from .cli import run_taskbook
+    from .chains import run_taskbook
 
     summary = run_taskbook(str(taskbook_path), hydro_step=hydro_step)
     return build_calcbook_from_summary(summary, mode=mode)
