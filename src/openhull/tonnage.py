@@ -100,6 +100,11 @@ def net_tonnage(
     Returns:
         The NT and every intermediate quantity, including the three
         caps actually applied.
+
+    K2 itself is NOT capped: the book/convention formula
+    ``K2 = 0.2 + 0.021 lg Vc`` runs straight through (Vc = 60 000 m³
+    gives 0.300341, not 0.3).  The only caps are the three below: the
+    (4T/3D)² ratio, the 0.25·GT cargo floor and the 0.3·GT net floor.
     """
     gt = _finite_positive(gross_tonnage_value, "gross_tonnage")
     vc = float(cargo_volume_m3)

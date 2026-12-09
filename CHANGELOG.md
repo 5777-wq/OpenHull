@@ -95,6 +95,15 @@ is semantic (MAJOR.MINOR.PATCH).
   lockfile is regenerated, ruff stays a job), `tool_fbm_probe` exposes
   `timeout_s` like every other tool, and `docs/mcp.md` marks the six
   main-only tools with † and states 23 released / 29 on main.
+- **Chinese whitelist completed (review round 4)** — `AGENTS_zh.md` §5
+  gains the three sections that had been left untranslated (deterministic
+  damage stability, the geomdl lines-plan skin, longitudinal strength),
+  so the dangling “see the 2026-10-05 entry” references now resolve and
+  the Chinese and English section lists match (25 each).  The tonnage
+  `K2 = 0.2 + 0.021 lg Vc` has NO hidden cap — Vc = 60 000 m³ gives
+  0.300341, not 0.3 — and a test pins it; VALIDATION now gives the hand
+  path for the inclining and floodable figures so the Series 60 values
+  are not read as independent anchors.
 - **Lines-plan fairing (table-only drawing path)** — station sections
   are now chord-length-parameterised curves instead of
   height-over-half-breadth single-valued curves.  A parallel midbody

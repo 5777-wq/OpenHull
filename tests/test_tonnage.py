@@ -95,6 +95,18 @@ def test_nt_counts_13_or_more_passengers():
                                       + doc["passenger_term"], abs=1e-9)
 
 
+def test_nt_k2_has_no_hidden_cap():
+    """K2 = 0.2 + 0.021 lg Vc runs straight through: Vc = 60 000 gives
+    0.300341..., not a rounded/capped 0.3 (review round 4, item 10)."""
+    doc = net_tonnage(gross_tonnage_value=30000.0, cargo_volume_m3=60000.0,
+                      draft_m=16.5, depth_m=24.75)
+    assert doc["k2"] == pytest.approx(0.30034117625805656, abs=1e-15)
+    assert doc["k2"] != pytest.approx(0.3, abs=1e-9)
+    doc = net_tonnage(gross_tonnage_value=30000.0, cargo_volume_m3=100000.0,
+                      draft_m=16.5, depth_m=24.75)
+    assert doc["k2"] == pytest.approx(0.305, abs=1e-15)
+
+
 def test_tonnage_returns_gt_only_without_cargo_volume():
     doc = tonnage(enclosed_volume_m3=10000.0)
     assert doc["gt"] == pytest.approx(2800.0, abs=1e-9)
