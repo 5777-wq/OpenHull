@@ -1390,6 +1390,7 @@ def tool_fbm_probe(
     preview: bool = True,
     stream: bool = False,
     output_dir: str = "",
+    timeout_s: int = _DEFAULT_TIMEOUT_S["hull"],
 ) -> str:
     """Read a DELFTship ``.fbm`` project envelope (inspection only).
 
@@ -1399,6 +1400,11 @@ def tool_fbm_probe(
     The geometry/entity block after the metadata is NOT decoded (the
     dossier's D.5 open item), so this is not a hull importer: the project
     refuses to guess geometry it has not verified.
+
+    ``path`` is read on the caller's real filesystem, so the CLI runs in
+    the server's current directory (not a per-call temp dir); the other
+    wrappers write artifacts into a temp/output directory and run there.
+    A large project can raise ``timeout_s`` like every other tool.
     """
     out_dir = _default_out(output_dir, "fbm_probe")
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1413,7 +1419,7 @@ def tool_fbm_probe(
         p_bin = out_dir / f"{stem}_stream.bin"
         argv += ["--stream", str(p_bin)]
         artifacts[p_bin.name] = p_bin
-    run = _run_cli(argv, cwd=Path.cwd(), timeout_s=_DEFAULT_TIMEOUT_S["hull"])
+    run = _run_cli(argv, cwd=Path.cwd(), timeout_s=timeout_s)
     return _payload(run, artifacts=artifacts)
 
 

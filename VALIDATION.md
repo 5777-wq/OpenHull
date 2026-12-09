@@ -1331,6 +1331,10 @@ byte 153.  `cli.main` now reconfigures both streams to UTF-8 at entry;
 |---|---|---|
 | forced cp936 pipe | `PYTHONIOENCODING=cp936` on the child still yields UTF-8 on the pipe; `json.loads` succeeds and the taskbook id survives | `test_json_stdout_stays_utf8_even_under_a_cp936_pipe` |
 | original anchors | both process-boundary purity tests pass on the Chinese Windows host | `test_json_output_is_pure_at_the_process_boundary`, `test_json_purity_at_process_boundary` |
+| Windows EOL root cause | `.gitattributes` pins `* text=auto eol=lf`; `git diff --numstat` on a CRLF worktree file shows only the content change, not a whole-file rewrite | `git diff --numstat` review |
+| CI | one workflow (`tests.yml`) with a pinned ruff job, matrix `python-version` wired to setup-uv, official-index env and a 45-minute pytest timeout; `ci.yml` removed | workflow review |
+| `.fbm` tool parity | `tool_fbm_probe` exposes `timeout_s`; the MCP round-trip passes it through | `test_mcp_fbm_probe_writes_preview_and_stream` |
+| tool-count wording | `docs/mcp.md` marks the six main-only tools with † and states 23 released / 29 on main | docs review |
 
 ## Statutory inputs: tonnage, inclining, floodable length (2026-12-09)
 

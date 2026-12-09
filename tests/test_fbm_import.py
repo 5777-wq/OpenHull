@@ -108,7 +108,8 @@ def test_mcp_fbm_probe_writes_preview_and_stream(tmp_path):
 
     path, stream = make_fbm(tmp_path, source=b"demo.fbm")
     doc = json.loads(tool_fbm_probe(
-        str(path), stream=True, output_dir=str(tmp_path / "probe")))
+        str(path), stream=True, output_dir=str(tmp_path / "probe"),
+        timeout_s=120))
     assert doc["ok"] is True, doc.get("stderr_tail")
     assert doc["result"]["geometry_decoded"] is False
     assert doc["result"]["source_path"] == "demo.fbm"

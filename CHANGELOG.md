@@ -86,8 +86,15 @@ is semantic (MAJOR.MINOR.PATCH).
   save cannot leave a truncated ledger that refuses to load (review
   P1-3).  A simulated replace failure leaves the old bytes intact and
   no `.tmp` sibling behind.  The CI workflows also gain a pinned ruff
-  job and a 45-minute pytest timeout (review P1-2/P0-2 first step; the
-  duplicate workflows and finer timeout layering remain open).
+  job and a 45-minute pytest timeout (review P1-2/P0-2 first step).
+- **Review follow-up (2026-12-08 report)** — `.gitattributes` pins the
+  worktree to LF (the index was already LF; this stops Windows editors
+  from producing phantom whole-file diffs), the duplicate `ci.yml` is
+  merged into `tests.yml` (the matrix `python-version` is now wired to
+  setup-uv, the official-index env keeps runners working until the
+  lockfile is regenerated, ruff stays a job), `tool_fbm_probe` exposes
+  `timeout_s` like every other tool, and `docs/mcp.md` marks the six
+  main-only tools with † and states 23 released / 29 on main.
 - **Lines-plan fairing (table-only drawing path)** — station sections
   are now chord-length-parameterised curves instead of
   height-over-half-breadth single-valued curves.  A parallel midbody

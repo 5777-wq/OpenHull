@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v4
+      - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
       - name: Ruff (the pyproject rule set)
@@ -18,14 +18,20 @@ jobs:
   pytest:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      # uv.lock still records the maintainer's mirror URLs; force the
+      # official index on runners until the lockfile is regenerated
+      # (2026-12-08 review P1-4).
+      UV_INDEX_URL: https://pypi.org/simple
     strategy:
       matrix:
         python-version: ["3.11", "3.12"]
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v4
+      - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
+          python-version: ${{ matrix.python-version }}
       - name: Install with the seakeeping extra
         run: uv sync --extra seakeeping
       - name: Run the full test suite

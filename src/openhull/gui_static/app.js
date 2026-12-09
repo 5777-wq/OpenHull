@@ -1747,8 +1747,11 @@ function drawLines(groups, snapshot) {
       // re-drawn white so the fair line reads over the station grid.
       const comb = state.showCurvatureComb ? state.combDoc : null;
       if (comb && Array.isArray(comb.points) && comb.points.length >= 2) {
-        // body-plan convention: aft stations sit on the LEFT (-y)
-        const aft = Number(comb.station_m) < L / 2;
+        // body-plan convention: aft stations sit on the LEFT (-y); the
+        // middship band uses the SAME epsMid as the station drawing, so
+        // a station the stations classify as midship is never mirrored
+        // (its starboard comb sits on the centreline anyway)
+        const aft = Number(comb.station_m) < L / 2 - epsMid;
         const combFx = aft ? (p) => -p[0] : (p) => p[0];
         ctx.save();
         ctx.strokeStyle = "rgba(148, 163, 184, 0.62)";

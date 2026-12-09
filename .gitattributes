@@ -1,0 +1,6 @@
+# The repository stores LF.  Without this file, a Windows editor that
+# writes CRLF makes every save look like a whole-file diff; the index
+# already holds LF, so pin the worktree conversion explicitly.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
