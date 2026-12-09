@@ -23,7 +23,7 @@ B 样条与细分船型、IGES/DXF/SVG/PDF 出图，直到中文设计报告与
 <br/>
 
 <a href="docs/assets/openhull_poster.jpg">
-  <img src="docs/assets/openhull_poster.jpg" alt="OpenHull — 开源白盒船舶设计与水动力计算引擎" width="520" />
+  <img src="docs/assets/openhull_poster.jpg" alt="OpenHull — 船舶设计、计算与出图工具" width="520" />
 </a>
 
 </div>
