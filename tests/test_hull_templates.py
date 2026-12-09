@@ -64,6 +64,7 @@ def test_t5_impossible_cb_refuses():
                        cb_target=0.05)
 
 
+@pytest.mark.slow
 def test_t6_jbc_template_reaches_lcb_target():
     build = build_template("jbc", lpp=180.0, beam=32.0, draft=10.0,
                            lcb_target_pct=2.0)

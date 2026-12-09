@@ -50,6 +50,7 @@ git clone https://github.com/5777-wq/OpenHull.git
 cd OpenHull
 uv sync                      # or: pip install -e .
 uv run pytest                # everything must stay green
+uv run pytest -m "not slow"  # fast loop: heavy scans/JBC chains out
 
 # optional extras:
 uv sync --extra seakeeping --extra mcp
@@ -75,7 +76,12 @@ uv sync --extra seakeeping --extra mcp
   optional extras: `capytaine`, `mcp`, and planned lightweight local
   web `gui` adapters).
 - Lint and test tools live in the `dev` dependency group:
-  `uv run ruff check src tests` and `uv run pytest`.
+  `uv run ruff check src tests` and `uv run pytest`.  Every test has a
+  300 s wall-clock cap (`pytest-timeout`); tests measured at ≥8 s carry
+  the `slow` marker, which `-m "not slow"` deselects for the quick
+  local loop.  Mark a test `slow` when its measured cost crosses that
+  line, and do not shrink a slow test's scope unless the contract it
+  checks is independent of the scope (see the chart-degradation test).
 - New computational methods should register behind the existing
   strategy/registry pattern with a stable id, whitelist citation and
   applicability range (AGENTS.md section 8).

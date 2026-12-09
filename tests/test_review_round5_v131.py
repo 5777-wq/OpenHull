@@ -70,7 +70,13 @@ def test_optimize_degrade_lists_no_phantom_chart_path(tmp_path, monkeypatch):
     tb.write_text(BASE.format(tag="R5-CHART", speed="18.0", cb="0.76"),
                   encoding="utf-8")
     out_dir = tmp_path / "out"
-    rc = main(["optimize", str(tb), "--out", str(out_dir)])
+    # This test checks the chart-degradation contract, not the sweep.
+    # One candidate keeps it at ~1 s; the default grid (192 points)
+    # made this single regression cost 138 s of the suite.
+    rc = main(["optimize", str(tb), "--out", str(out_dir),
+               "--grid-lob", "5.2:5.2:1",
+               "--grid-bt", "2.5:2.5:1",
+               "--grid-cb", "0.81:0.81:1"])
     assert rc == 0
     summary = json.loads(
         (out_dir / "scan_summary.json").read_text(encoding="utf-8"))

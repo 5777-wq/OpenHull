@@ -63,6 +63,7 @@ def test_w1_box_snapshot_exact_and_identity_with_chain():
 # w2 - tier-3 anchor: the JBC analytic parent at its fitted target
 # ---------------------------------------------------------------------------
 
+@pytest.mark.slow
 def test_w2_jbc_parent_snapshot_hits_fitted_cb():
     """jbc_parent_offsets is built AT the block-coefficient target
     0.8580 (NMRI): the workspace snapshot must reproduce it - the
@@ -75,6 +76,7 @@ def test_w2_jbc_parent_snapshot_hits_fitted_cb():
     assert snap.draft_m == pytest.approx(float(np.max(table.waterlines)))
 
 
+@pytest.mark.slow
 def test_w2_series60_registers_with_chain_identity():
     """Second parent: packaged Series 60 - volume identity with the
     whitelisted chain and deterministic handle ordering."""
@@ -112,6 +114,7 @@ def test_w3_deterministic_and_json_round_trip():
         ["hull_registered", "hull_registered"]
 
 
+@pytest.mark.slow
 def test_w3_subscribers_receive_replayable_events_in_order():
     """A live subscriber sees exactly the events the log stores, in
     the same order, with the same ordinals (live push and replay can
@@ -143,6 +146,7 @@ def test_w3_subscription_order_is_deterministic():
 # w4 - refusals carry the four elements
 # ---------------------------------------------------------------------------
 
+@pytest.mark.slow
 def test_w4_duplicate_handle_refuses_and_preserves_history():
     ws = Workspace()
     ws.register_hull(_box_table(), "barge_01")

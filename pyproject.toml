@@ -38,6 +38,9 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = [
     "pytest>=9.1.1",
+    # per-test wall clock: a hang (GUI event wait, subprocess pipe, solver
+    # loop) fails in 5 minutes instead of eating the 45-minute CI job
+    "pytest-timeout>=2.3",
     # pinned to the version CI runs (review round 2, item 12): the lint
     # gate must be reproducible from the lockfile, not fetched ad hoc
     "ruff==0.17.6",
@@ -54,7 +57,11 @@ dev = [
 # importorskip, so "collected" arithmetic stays exact)
 markers = [
     "seakeeping: needs the optional capytaine extra (deselect with -m 'not seakeeping')",
+    "slow: measured >= 8 s (heavy scans, real-ship JBC chains); deselect locally with -m 'not slow'",
 ]
+# The slowest legitimate test is ~40 s (a 4-candidate analytic-parent
+# scan); 300 s leaves headroom while still catching a true hang.
+timeout = 300
 
 [tool.ruff]
 # round-9 (2026-09-30): the project's guard/whitelist discipline needed

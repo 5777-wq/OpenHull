@@ -132,6 +132,17 @@ is semantic (MAJOR.MINOR.PATCH).
   that disagrees with `pyproject.toml` fails the build instead of being
   silently refreshed.  CONTRIBUTING records the regeneration command
   and the mirror-override rule (never `uv lock` through a mirror).
+- **Test-suite wall time and hang protection** — the review-round-5
+  chart-degradation test ran the default 192-point optimize grid to
+  check an invariant that does not depend on the grid: 138.07 s for one
+  test, now 0.14 s with a one-candidate grid and the same assertions.
+  `pytest-timeout` caps every test at 300 s, so a hung GUI wait or
+  subprocess pipe fails the job instead of consuming the 45-minute CI
+  budget.  The 19 tests measured at ≥8 s carry a `slow` marker:
+  `uv run pytest -m "not slow"` runs the other 922 as the local fast
+  lane (914 passed + 8 skipped in 418.03 s; the full 941 stay green).
+  CI keeps the full suite — the marker is a local loop, not a coverage
+  reduction.
 
 ## [1.12.0] - 2026-12-05
 

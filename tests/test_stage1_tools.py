@@ -79,6 +79,7 @@ def test_register_snapshot_matches_the_chain(tmp_path, capsys):
     assert "s60" in ledger["tables"]        # geometry stored for re-use
 
 
+@pytest.mark.slow
 def test_register_parent_jbc_hits_fitted_cb(tmp_path, capsys):
     code, doc, _ = _run_cli(
         capsys, "hull-register", "--hull-id", "jbc",

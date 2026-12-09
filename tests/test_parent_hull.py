@@ -89,6 +89,7 @@ def test_analytic_parent_hits_the_cb_lcb_anchors_without_km():
     assert math.isfinite(hydro.km) and hydro.km > 15.0
 
 
+@pytest.mark.slow
 def test_analytic_parent_km_anchor_within_two_percent():
     table, _ = build_parent_hull(
         "jbc_analytic", lpp=280.0, beam=45.0, draft=16.5, cb=JBC_CB,
@@ -126,6 +127,7 @@ def default_summary():
     return run_taskbook(TASKBOOK)
 
 
+@pytest.mark.slow
 def test_chain_on_the_analytic_parent_reports_provenance(jbc_parent_summary):
     block = jbc_parent_summary["parent_hull"]
     assert block["algorithm"] == "jbc_analytic"
@@ -171,6 +173,7 @@ def test_taskbook_with_unknown_parent_refuses_early(tmp_path):
 # ------------------------------------------------------------ scan path
 
 
+@pytest.mark.slow
 def test_scan_runs_on_the_analytic_parent():
     spec = ShipSpec(
         deadweight=149920.0,

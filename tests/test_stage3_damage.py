@@ -236,6 +236,7 @@ def test_d6_refusals(barge, two_hold, light_cond):
                for n in ("sinks", "trial", "float"))
 
 
+@pytest.mark.slow
 def test_d7_cli_and_real_ship(tmp_path, s60_load=None):
     """Subprocess contract on the Series 60 parent: a condition, a
     damage, JSON verdicts; an unknown compartment refuses with
