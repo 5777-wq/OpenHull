@@ -77,11 +77,15 @@ uv sync --extra seakeeping --extra mcp
   web `gui` adapters).
 - Lint and test tools live in the `dev` dependency group:
   `uv run ruff check src tests` and `uv run pytest`.  Every test has a
-  300 s wall-clock cap (`pytest-timeout`); tests measured at ≥8 s carry
-  the `slow` marker, which `-m "not slow"` deselects for the quick
-  local loop.  Mark a test `slow` when its measured cost crosses that
-  line, and do not shrink a slow test's scope unless the contract it
-  checks is independent of the scope (see the chart-degradation test).
+  120 s wall-clock cap (`pytest-timeout`); tests measured at ≥8 s carry
+  the `slow` marker (and `@pytest.mark.timeout(600)` for CI-runner
+  headroom), which `-m "not slow"` deselects for the quick local loop.
+  Mark a test `slow` when its measured cost crosses that line, and do
+  not shrink a slow test's scope unless the contract it checks is
+  independent of the scope (see the chart-degradation test).
+- Optional interfaces are tested, not skipped: CI installs both
+  `--extra seakeeping` and `--extra mcp`, so a change that breaks the
+  MCP surface fails the build instead of disappearing into a skip.
 - New computational methods should register behind the existing
   strategy/registry pattern with a stable id, whitelist citation and
   applicability range (AGENTS.md section 8).

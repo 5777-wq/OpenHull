@@ -59,9 +59,13 @@ markers = [
     "seakeeping: needs the optional capytaine extra (deselect with -m 'not seakeeping')",
     "slow: measured >= 8 s (heavy scans, real-ship JBC chains); deselect locally with -m 'not slow'",
 ]
-# The slowest legitimate test is ~40 s (a 4-candidate analytic-parent
-# scan); 300 s leaves headroom while still catching a true hang.
-timeout = 300
+# Fast tests get a 120 s wall-clock cap: the fast lane's slowest
+# unmarked test is ~13 s, so 120 s catches a true hang early.  The 19
+# tests carrying the `slow` marker also carry @pytest.mark.timeout(600)
+# (their measured maximum is ~63 s; a 2-core ubuntu-latest runner can be
+# several times slower than the development host, so 600 s leaves a real
+# margin instead of producing a healthy-looking test that "flaked").
+timeout = 120
 
 [tool.ruff]
 # round-9 (2026-09-30): the project's guard/whitelist discipline needed

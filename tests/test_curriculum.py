@@ -140,6 +140,7 @@ def test_lab04_resistance_mercier_savitsky_and_manoeuvring():
         kt_from_dimensions(lpp_m=140.0, beam_m=22.0, draft_m=8.0)
 
 
+@pytest.mark.timeout(600)
 @pytest.mark.slow
 def test_lab05_loading_damage_strength_and_calcbook(tmp_path: Path):
     ws = str(tmp_path / "ws5.json")

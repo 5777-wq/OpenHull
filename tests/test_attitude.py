@@ -345,6 +345,7 @@ def test_b5_matches_floating_position_series60(s60_mesh, s60_table):
     assert fp.draft_aft == pytest.approx(S60_T - xm * t, abs=0.05)
 
 
+@pytest.mark.timeout(600)
 @pytest.mark.slow
 def test_b5_matches_floating_position_jbc():
     """Same cross-check on the JBC analytic parent (second ship)."""

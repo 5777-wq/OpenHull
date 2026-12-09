@@ -136,13 +136,26 @@ is semantic (MAJOR.MINOR.PATCH).
   chart-degradation test ran the default 192-point optimize grid to
   check an invariant that does not depend on the grid: 138.07 s for one
   test, now 0.14 s with a one-candidate grid and the same assertions.
-  `pytest-timeout` caps every test at 300 s, so a hung GUI wait or
-  subprocess pipe fails the job instead of consuming the 45-minute CI
-  budget.  The 19 tests measured at ≥8 s carry a `slow` marker:
-  `uv run pytest -m "not slow"` runs the other 922 as the local fast
-  lane (914 passed + 8 skipped in 418.03 s; the full 941 stay green).
+  `pytest-timeout` caps fast tests at 120 s (the fast lane's slowest
+  unmarked test is ~13 s) and the 19 `slow`-marked tests at 600 s, so a
+  hung GUI wait or subprocess pipe fails the job instead of consuming
+  the 45-minute CI budget, while a healthy 63 s test on a slow 2-core
+  runner is not mistaken for a flake.  The 19 tests measured at ≥8 s
+  carry the `slow` marker: `uv run pytest -m "not slow"` runs the other
+  922 as the local fast lane (922 passed / 0 skipped in 373.12 s), and
   CI keeps the full suite — the marker is a local loop, not a coverage
   reduction.
+- **The MCP surface was never exercised in CI** — every workflow
+  revision installed only `--extra seakeeping`, so the 8 tests behind
+  the optional `mcp` extra were skipped on every push from the first
+  version; they ran only when a maintainer happened to have `mcp`
+  installed by hand. The lockfile cleanup exposed the hole: the suite
+  reported 941 total but 933 passed + 8 skipped. CI now installs
+  `--extra seakeeping --extra mcp` and runs `pytest -q -rs`; the two
+  MCP test files go from 40 passed + 8 skipped to 48 passed; the full
+  suite is 941 collected / 941 passed / 0 skipped in 604.28 s, and CI
+  reports the three counts separately instead of one ambiguous total
+  (review round 6, items 15 and 16).
 
 ## [1.12.0] - 2026-12-05
 

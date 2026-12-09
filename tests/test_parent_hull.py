@@ -89,6 +89,7 @@ def test_analytic_parent_hits_the_cb_lcb_anchors_without_km():
     assert math.isfinite(hydro.km) and hydro.km > 15.0
 
 
+@pytest.mark.timeout(600)
 @pytest.mark.slow
 def test_analytic_parent_km_anchor_within_two_percent():
     table, _ = build_parent_hull(
@@ -127,6 +128,7 @@ def default_summary():
     return run_taskbook(TASKBOOK)
 
 
+@pytest.mark.timeout(600)
 @pytest.mark.slow
 def test_chain_on_the_analytic_parent_reports_provenance(jbc_parent_summary):
     block = jbc_parent_summary["parent_hull"]
@@ -173,6 +175,7 @@ def test_taskbook_with_unknown_parent_refuses_early(tmp_path):
 # ------------------------------------------------------------ scan path
 
 
+@pytest.mark.timeout(600)
 @pytest.mark.slow
 def test_scan_runs_on_the_analytic_parent():
     spec = ShipSpec(

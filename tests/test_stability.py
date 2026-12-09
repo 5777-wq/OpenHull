@@ -78,6 +78,7 @@ def test_free_surface_correction_sums_weighted_inertias():
         free_surface_correction(tanks, 0.0)
 
 
+@pytest.mark.timeout(600)
 @pytest.mark.slow
 def test_jbc_full_load_gm(jbc):
     """GM = KM - KG at 5.30 m: consistency on the KM anchor (declared)."""

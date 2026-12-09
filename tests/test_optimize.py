@@ -50,6 +50,7 @@ def scan():
                              config=ScanConfig(**CONFIG_KW))
 
 
+@pytest.mark.timeout(600)
 @pytest.mark.slow
 def test_small_grid_finds_feasible_designs(scan):
     assert 1 <= len(scan.feasible) <= 8
@@ -173,6 +174,7 @@ def test_seakeeping_columns_reported_not_gating(scan):
     assert all(cand.roll_period_s / 6.0 > 1.3 for cand in scan.feasible)
 
 
+@pytest.mark.timeout(600)
 @pytest.mark.slow
 def test_scan_is_deterministic():
     a = design_space_scan(SPEC, kg_m=13.29, grid=SMALL_GRID,

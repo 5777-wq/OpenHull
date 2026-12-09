@@ -102,6 +102,7 @@ def test_nonexistent_taskbook_file_exit_code_2(capsys):
     assert "existing YAML file" in err
 
 
+@pytest.mark.timeout(600)
 @pytest.mark.slow
 def test_optimize_subcommand_runs_and_writes_outputs(tmp_path):
     out = tmp_path / "scan"

@@ -29,7 +29,10 @@ jobs:
         with:
           enable-cache: true
           python-version: ${{ matrix.python-version }}
-      - name: Install with the seakeeping extra
-        run: uv sync --frozen --extra seakeeping
+      - name: Install with the seakeeping and mcp extras
+        run: uv sync --frozen --extra seakeeping --extra mcp
       - name: Run the full test suite
-        run: uv run --frozen pytest -q
+        # -rs prints every skip reason: the suite is counted as
+        # collected / passed / skipped, never a single "941" that can
+        # hide a whole interface dropping out (review round 6, item 15)
+        run: uv run --frozen pytest -q -rs

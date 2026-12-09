@@ -1355,17 +1355,20 @@ byte 153.  `cli.main` now reconfigures both streams to UTF-8 at entry;
 | Floodable sheer fan | a 1.5 m sine sheer produces ≥3 tangent records, every line at/below the margin line | `test_a_deck_sheer_profile_produces_the_tangent_fan` |
 | Refusals | margin below the tabulated top, draft above the top, missing deck, μ/F outside (0,1] each refuse with four elements | `test_refuses_*` in `test_floodable_length.py`, `test_tonnage.py`, `test_inclining.py` |
 | Atomic save | a simulated `os.replace` failure leaves the ledger byte-identical and no `.tmp` sibling | `test_save_is_atomic_and_leaves_no_temporary_file` |
-| CI | `.github/workflows/tests.yml` runs ruff from the dev group (pinned 0.17.6) and the suite with `--frozen`, 45-minute timeout; lock/pyproject drift now fails instead of silently re-locking | workflow review |
+| CI | `.github/workflows/tests.yml` runs ruff from the dev group (pinned 0.17.6) and the suite with `--frozen`, both `--extra seakeeping --extra mcp`, `pytest -q -rs`, 45-minute timeout; lock/pyproject drift now fails instead of silently re-locking | workflow review |
+| MCP extra in CI | every earlier workflow revision installed only the seakeeping extra, so 8 MCP tests were skipped in CI from the first version (locally they only ran when `mcp` happened to be installed by hand). The review-round-6 lockfile cleanup exposed it; CI now installs `--extra mcp` and the two MCP test files run 48 passed / 0 skipped (previously 40 passed + 8 skipped) | `grep 'extra mcp' .github/workflows/tests.yml`; `pytest tests/test_mcp_server.py tests/test_stage1_tools.py -rs` |
 | Lockfile provenance | all 1 303 Tsinghua mirror URLs replaced by the official PyPI registry (0 mirror strings, 79 `pypi.org/simple` records); `uv lock --check` passes under the official index; ruff 0.17.6 enters the dev group. CONTRIBUTING records that `uv lock` must be generated with `UV_INDEX_URL=https://pypi.org/simple` — a mirror-locked repo re-grows the mirror URLs | `grep -c 'tsinghua' uv.lock` = 0; `NO_PROXY='*' UV_INDEX_URL=https://pypi.org/simple uv lock --check` |
 | Undeclared test dependency | `test_subdiv_and_cad_pdf` imports `pymupdf` at module level but no dependency group declared it; the previous 941 runs only passed because the maintainer's venv had it by hand, and a clean `uv sync` failed at collection. Declared `pymupdf>=1.24,<2` in `dev` (the 2.x line is a meta-package pulling onnxruntime/pymupdf4llm; the lock resolves 1.28.2) | clean `uv sync --frozen` + full suite |
-| Test timeout | `pytest-timeout` 2.4.0 in `dev`, `timeout = 300` per test (the slowest legitimate test is ~50 s); a hung wait fails one test instead of the 45-minute job | `[tool.pytest.ini_options] timeout`; plugin active in the full run |
-| Slow layering | 19 tests measured at ≥8 s in the full-suite duration report carry `slow`; `-m "not slow"` collects 922/941 and ran 914 passed + 8 skipped in 418.03 s, against 685.45 s for the full suite. CI still runs the full suite — the marker is a local loop, not a coverage reduction | `pytest --collect-only -q -m slow` = 19; measured timings |
+| Test timeout | `pytest-timeout` 2.4.0 in `dev`: fast tests `timeout = 120` (slowest unmarked ~13 s), the 19 `slow` tests `@pytest.mark.timeout(600)` (slowest ~63 s; a 2-core CI runner can be several times slower). A hung wait fails one test instead of the 45-minute job, and a healthy slow test is not misread as a flake | `[tool.pytest.ini_options] timeout`; timeout markers on the 19 slow tests |
+| Slow layering | 19 tests measured at ≥8 s in the full-suite duration report carry `slow`; `-m "not slow"` collects 922/941 and ran 922 passed / 0 skipped in 373.12 s (418.03 s before the MCP extra was restored), against 604.28 s for the full 941 (941 passed / 0 skipped). CI still runs the full suite — the marker is a local loop, not a coverage reduction | `pytest --collect-only -q -m slow` = 19; measured timings |
 | Chart-degradation scope | the test checks a grid-independent invariant, so it now passes a one-candidate grid instead of the 192-point default: 138.07 s → 0.14 s with identical assertions | `test_optimize_degrade_lists_no_phantom_chart_path` |
 
 ## Reproducing
 
 ```bash
-uv run pytest                        # 941 tests (the JBC archive tests run when OPENHULL_JBC_IGES_ARCHIVE is set; optional-extra tests skip when the extra is absent)
+# CI installs both extras; use the same locally or the 8 MCP tests skip:
+uv sync --extra seakeeping --extra mcp
+uv run pytest -q -rs                 # 941 collected / 941 passed / 0 skipped (the JBC archive tests run when OPENHULL_JBC_IGES_ARCHIVE is set)
 uv run pytest -m "not slow"          # local fast lane: 922 tests, heavy scans/JBC chains deselected
 uv run openhull run examples/taskbook_bulk_carrier.yaml --csv > table.csv
 ```

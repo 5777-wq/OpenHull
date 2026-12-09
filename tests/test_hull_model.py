@@ -74,6 +74,7 @@ def test_h1_single_starboard_patch_with_legacy_skin(s60_model):
 # h2 - tier-3 anchor: JBC parent through the bridge + determinism
 # ---------------------------------------------------------------------------
 
+@pytest.mark.timeout(600)
 @pytest.mark.slow
 def test_h2_jbc_parent_bridge_summary_deterministic():
     jbc = jbc_parent_offsets()

@@ -165,6 +165,7 @@ def test_parabolic_hull_block_coefficient_is_two_thirds():
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.timeout(600)
 @pytest.mark.slow
 def test_jbc_displacement_volume_within_one_percent(jbc):
     _, h = jbc

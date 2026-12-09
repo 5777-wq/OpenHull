@@ -252,6 +252,7 @@ def test_api_attitude_mesh_cache_hits_and_stays_exact(rig):
 
 # ------------------------------------------------- g2: live SSE sync
 
+@pytest.mark.timeout(600)
 @pytest.mark.slow
 def test_g2_sse_pushes_when_external_process_touches_the_ledger(rig):
     """Another process (CLI/MCP) writes the ledger file; the connected
