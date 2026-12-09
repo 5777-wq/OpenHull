@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="assets/openhull_poster.jpg">
-    <img src="assets/openhull_poster.jpg" alt="OpenHull — 船舶设计、计算与出图工具" width="480" />
+    <img src="assets/openhull_poster.jpg" alt="OpenHull — 船舶垂类 Agent 范式" width="480" />
   </a>
 </p>
 
