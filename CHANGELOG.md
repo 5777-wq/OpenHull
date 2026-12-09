@@ -92,6 +92,12 @@ is semantic (MAJOR.MINOR.PATCH).
   `..optimize` instead of `.optimize` — the one behaviour the MCP
   optimize test caught before the suite ran. Pure move otherwise; the
   fast lane and the full suite pin it.
+- **Statutory commands moved to `cli/statutory.py`** — the `tonnage`,
+  `inclining` and `floodable-length` handlers moved verbatim (3/3 AST
+  segments identical to the package `__init__`); the dispatch table
+  imports them after the shared JSON emitter and hull-context helpers
+  are defined. No behaviour change; 40 targeted tests and the 922-test
+  fast lane pin it.
 
 ### Fixed
 
